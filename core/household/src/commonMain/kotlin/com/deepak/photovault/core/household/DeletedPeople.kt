@@ -1,5 +1,6 @@
 package com.deepak.photovault.core.household
 
+import com.deepak.photovault.core.drive.DriveEntry
 import com.deepak.photovault.core.drive.DriveFileSystem
 import com.deepak.photovault.core.drive.DriveNotFound
 import com.deepak.photovault.core.drive.DrivePaths
@@ -37,12 +38,16 @@ class DeletedPeople(private val drive: DriveFileSystem) {
         val folder: String get() = folderOf(userId, deletedAtMillis).let { if (restorable) it else it + PURGING }
     }
 
+    /** The move was asked for, but its answer was lost and the folder isn't confirmed to be where it was: it may have moved. */
+    class MoveUnclear(override val cause: Throwable) : Exception("The backup may have moved", cause)
+
     @Serializable
     private data class Note(val userId: String, val name: String, val deletedAtMillis: Long)
 
     /**
      * Moves [userId]'s whole folder here. Returns null when they have no folder. Throws when it can't be moved: then
-     * their folder is where it was, with everything in it.
+     * their folder is where it was, with everything in it. Throws [MoveUnclear] when it may have moved all the same;
+     * asking again settles it.
      */
     suspend fun move(userId: String, name: String, now: Long): Entry? {
         val from = HouseholdStore.userFolder(userId)
@@ -60,7 +65,8 @@ class DeletedPeople(private val drive: DriveFileSystem) {
                     throw e
                 } catch (e: Exception) {
                     // A reply can be lost after the folder moved, so the note goes only when the folder is still in place.
-                    if (isThere(from)) deleteFile(note)
+                    if (!isThere(from)) throw MoveUnclear(e)
+                    deleteFile(note)
                     throw e
                 }
                 if (moved) return Entry(userId, name, at, restorable = true, hasNote = true)
@@ -77,8 +83,13 @@ class DeletedPeople(private val drive: DriveFileSystem) {
     /**
      * Puts [entry]'s folder back where it was, as it was. Not once deleting it for good has started or its 30 days are
      * up, and not over their folder if it is in use again. Asking again after a reply was lost finishes the job.
+     *
+     * For someone no longer in the family ([stillInFamily] false) a folder there isn't in use: it is what their phone
+     * wrote just after the backup moved, because it was backing up (seen on the test drive, 11 Dec 2026). The two are put
+     * together, never over anything; what can't be stays here without a note, so it is never deleted by itself. Returns
+     * how many files that was.
      */
-    suspend fun restore(entry: Entry, now: Long) {
+    suspend fun restore(entry: Entry, now: Long, stillInFamily: Boolean = true): Int {
         val folder = folderOf(entry.userId, entry.deletedAtMillis)
         val note = noteOf(folder)
         val home = HouseholdStore.userFolder(entry.userId)
@@ -87,7 +98,7 @@ class DeletedPeople(private val drive: DriveFileSystem) {
             // Already moved back, and only the reply was lost: finish.
             if (drive.exists(note) && drive.exists(home)) {
                 deleteFile(note)
-                return
+                return 0
             }
             throw NotAllowed("This backup is no longer in Deleted people.")
         }
@@ -95,10 +106,76 @@ class DeletedPeople(private val drive: DriveFileSystem) {
             throw NotAllowed("This backup has been in Deleted people for 30 days, so it is being deleted for good.")
         }
         drive.mkdirs(DrivePaths.parent(home))
+        var aside: String? = null
         if (!drive.renameFolder(folder, home)) {
-            throw NotAllowed("Their folder on the drive is in use again, so this backup can't go back there.")
+            if (!stillInFamily) aside = setAside(entry.userId, now)
+            val back = try {
+                aside != null && drive.renameFolder(folder, home)
+            } catch (e: Exception) {
+                // Refused (a photo in it is open on a computer): what was set aside goes back, so nothing has changed.
+                if (aside != null) runCatching { drive.renameFolder(aside, home) }
+                throw e
+            }
+            if (!back) {
+                // Their phone wrote there again just then: it gets back what was set aside.
+                if (aside != null) putTogether(aside, home)
+                throw NotAllowed("Their folder on the drive is in use again, so this backup can't go back there.")
+            }
         }
         deleteFile(note)
+        return if (aside != null) putTogether(aside, home) else 0
+    }
+
+    /** Moves the folder at [userId]'s place here, without a note: it is listed, and never deleted by itself. */
+    private suspend fun setAside(userId: String, now: Long): String? {
+        repeat(MAX_ATTEMPTS) { attempt ->
+            val aside = folderOf(userId, now + attempt)
+            // Not a name with a note left over from something else: its 30 days would count for this.
+            if (!drive.exists(noteOf(aside)) && !drive.exists(aside + PURGING) && drive.renameFolder(HouseholdStore.userFolder(userId), aside)) return aside
+        }
+        return null
+    }
+
+    /**
+     * Moves every file in [from] to the same place in [to], never over anything, then takes away the emptied folders.
+     * The lists of what was backed up go last, and only when everything else went, so a list never names photos that
+     * aren't there. Returns how many files stayed behind.
+     */
+    private suspend fun putTogether(from: String, to: String): Int {
+        val folders = mutableListOf(from)
+        val files = mutableListOf<String>()
+        var stayed = 0
+        var moved = 0
+        try {
+            var next = 0
+            while (next < folders.size) {
+                val dir = folders[next++]
+                for (e in drive.list(dir)) {
+                    when {
+                        // Never into a link, as when deleting.
+                        e.isLink || e.hasOddName() -> stayed++
+                        e.isFolder -> folders += DrivePaths.join(dir, e.name)
+                        else -> files += DrivePaths.join(dir, e.name)
+                    }
+                }
+            }
+            val (lists, others) = files.partition { it.startsWith("$from/$MANIFESTS/") }
+            val made = mutableSetOf<String>()
+            suspend fun move(paths: List<String>) = paths.forEach { path ->
+                val target = to + path.removePrefix(from)
+                if (made.add(DrivePaths.parent(target))) drive.mkdirs(DrivePaths.parent(target))
+                if (drive.rename(path, target)) moved++
+            }
+            move(others)
+            if (moved == others.size) move(lists)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The drive dropped: what hasn't moved yet stays here, in the list.
+            return maxOf(1, stayed + files.size - moved)
+        }
+        for (path in folders.asReversed()) deleteEmpty(path)
+        return stayed + files.size - moved
     }
 
     /**
@@ -128,9 +205,11 @@ class DeletedPeople(private val drive: DriveFileSystem) {
                     continue
                 }
                 for (e in entries) {
-                    if (e.name.isEmpty() || e.name == "." || e.name == ".." || '/' in e.name || '\\' in e.name) continue
+                    if (e.hasOddName()) continue
                     val path = DrivePaths.join(dir, e.name)
                     when {
+                        // Never into a link: what it shows may be someone else's. It stays, so this isn't finished.
+                        e.isLink -> failed++
                         e.isFolder -> {
                             todo.addLast(path)
                             folders += path
@@ -143,14 +222,7 @@ class DeletedPeople(private val drive: DriveFileSystem) {
             }
             // The lists of what was backed up go last, so a stop part way never leaves photos that nothing lists.
             for (path in lists) if (deleteFile(path)) onDeleted(++deleted) else failed++
-            for (path in folders.asReversed()) {
-                try {
-                    drive.deleteEmptyFolder(path)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
-            }
+            for (path in folders.asReversed()) deleteEmpty(path)
             // Anything still there (a name that can't be a path, a folder that wouldn't go) means it isn't finished.
             if (failed == 0 && drive.exists(folder)) failed = 1
         }
@@ -201,6 +273,9 @@ class DeletedPeople(private val drive: DriveFileSystem) {
         return Listing(entries.sortedByDescending { it.deletedAtMillis }, strays)
     }
 
+    /** A name that can't be part of a path, so nothing is done with it. */
+    private fun DriveEntry.hasOddName() = name.isEmpty() || name == "." || name == ".." || '/' in name || '\\' in name
+
     private suspend fun isThere(path: String): Boolean = try {
         drive.exists(path)
     } catch (e: CancellationException) {
@@ -218,6 +293,14 @@ class DeletedPeople(private val drive: DriveFileSystem) {
         true
     } catch (_: Exception) {
         false
+    }
+
+    /** Deletes a folder only when nothing is left in it. */
+    private suspend fun deleteEmpty(path: String) = try {
+        drive.deleteEmptyFolder(path)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
     }
 
     private suspend fun readNote(path: String): Note? = try {

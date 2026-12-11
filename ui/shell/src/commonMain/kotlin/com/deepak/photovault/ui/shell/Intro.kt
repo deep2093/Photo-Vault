@@ -106,7 +106,8 @@ object WhatsNew {
         Change(ChangeKind.NEW, "Deleted people", "A backup deleted when someone leaves, is removed or closes the family now waits 30 days in Storage > Deleted people. The owner can bring it back, or delete it for good at once."),
         Change(ChangeKind.CHANGED, "What is only on the drive is said first", "Before you delete your backup when you leave or close the family, Pixallery says how many photos and videos are only on the drive, not on this phone. Removing someone keeps their backup unless you choose otherwise."),
         Change(ChangeKind.CHANGED, "Deleting in Storage can be undone", "Backups you delete in Storage go to Recently deleted on the drive for 30 days, like the ones you delete in Photos."),
-        Change(ChangeKind.FIXED, "Problems while deleting are said", "If something can't be deleted or moved on the drive, Pixallery says so instead of saying it worked, and nothing is lost."),
+        Change(ChangeKind.FIXED, "Deleting for good always asks", "A backup in Recently deleted on the drive could be deleted for good without asking. Pixallery now always asks first."),
+        Change(ChangeKind.FIXED, "Problems while deleting are said", "If something can't be deleted or moved on the drive, Pixallery says so and what to do, instead of saying it worked. If someone's backup can't be moved, they stay in the family so you can try again."),
         Change(ChangeKind.FIXED, "Safer deleting", "A damaged family file or Recently deleted note on the drive can no longer make Pixallery delete or move the wrong photos."),
     )
 }

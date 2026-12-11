@@ -4,6 +4,9 @@ import com.deepak.photovault.core.drive.DriveFileSystem
 import com.deepak.photovault.core.drive.MemoryDrive
 import com.deepak.photovault.core.household.DeletedPeople
 import com.deepak.photovault.core.household.HouseholdStore
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,6 +32,32 @@ class DeleteBackupTest {
         /** The next folder move happens, but its reply is lost (a dropped connection). */
         var loseMoveReply = false
 
+        /** Folder moves that still work; after them every move fails. */
+        var movesAllowed = Int.MAX_VALUE
+        var onMoved: () -> Unit = {}
+        var failLook: (String) -> Boolean = { false }
+        var failNew: (String) -> Boolean = { false }
+
+        /** The next new file like this is made, but its reply is lost. */
+        var loseNewReply: (String) -> Boolean = { false }
+
+        override suspend fun createNew(path: String, bytes: ByteArray): Boolean {
+            // Like a real drive call, which doesn't start once the screen that asked for it has closed.
+            currentCoroutineContext().ensureActive()
+            if (failNew(path)) throw IllegalStateException("connection dropped (test)")
+            val made = inner.createNew(path, bytes)
+            if (loseNewReply(path)) {
+                loseNewReply = { false }
+                throw IllegalStateException("reply lost (test)")
+            }
+            return made
+        }
+
+        override suspend fun exists(path: String): Boolean {
+            if (failLook(path)) throw IllegalStateException("connection dropped (test)")
+            return inner.exists(path)
+        }
+
         override suspend fun delete(path: String) {
             if (failDelete(path)) throw IllegalStateException("connection dropped (test)")
             deleted += path
@@ -36,8 +65,11 @@ class DeleteBackupTest {
         }
 
         override suspend fun renameFolder(from: String, to: String): Boolean {
-            if (failMove) throw IllegalStateException("folder in use (test)")
+            currentCoroutineContext().ensureActive()
+            if (failMove || movesAllowed <= 0) throw IllegalStateException("folder in use (test)")
+            movesAllowed--
             val moved = inner.renameFolder(from, to)
+            onMoved()
             if (loseMoveReply) {
                 loseMoveReply = false
                 throw IllegalStateException("reply lost (test)")
@@ -55,7 +87,8 @@ class DeleteBackupTest {
         override fun loadConnection() = saved
         override fun saveConnection(connection: DriveConnection) { saved = connection }
         override fun forgetConnection() { saved = null }
-        override suspend fun open(connection: DriveConnection): DriveFileSystem = drive
+        var offline = false
+        override suspend fun open(connection: DriveConnection): DriveFileSystem = if (offline) throw IllegalStateException("no network (test)") else drive
         override suspend fun discover(knownHost: String) = listOf("192.168.1.1")
         override fun rememberedUserId() = user
         override fun rememberUserId(userId: String?) { user = userId }
@@ -103,13 +136,132 @@ class DeleteBackupTest {
         assertEquals("Asha", entry.name)
     }
 
+    private suspend fun ownerSeesAsha(): Boolean {
+        owner.refresh()
+        return owner.joined!!.household.members.any { it.userId == ashaId }
+    }
+
     @Test
-    fun removeAndDeleteBackupSaysSoWhenTheFolderCouldNotBeMoved() = runTest {
+    fun aMemberWhoseFolderCantMoveStaysInTheFamilySoItCanBeTriedAgain() = runTest {
         family()
         ownerDisk.failMove = true
-        assertNotNull(owner.removeMember(ashaId, deleteBackup = true))
+        val error = assertNotNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertTrue("nothing was changed" in error, error)
         assertEquals(5, photosOf(ashaId).size)
-        assertFalse(owner.joined!!.household.members.any { it.userId == ashaId })
+        // Found on the emulator (11 Dec): they were removed anyway, and then no one could delete the folder in the app.
+        assertTrue(ownerSeesAsha())
+        ownerDisk.failMove = false
+        assertNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertFalse(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+    }
+
+    @Test
+    fun aRemovalThatFailsAfterTheMovePutsTheBackupBack() = runTest {
+        family()
+        ownerDisk.failNew = { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") }
+        assertNotNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertTrue(ownerSeesAsha())
+        assertEquals(5, photosOf(ashaId).size)
+        assertTrue(disk.allFiles().none { it.startsWith("${DeletedPeople.ROOT}/") })
+        ownerDisk.failNew = { false }
+        assertNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertFalse(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+    }
+
+    @Test
+    fun aBackupThatCantBePutBackIsSaidAndRemovingAgainStillWorks() = runTest {
+        family()
+        ownerDisk.failNew = { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") }
+        ownerDisk.movesAllowed = 1
+        val error = assertNotNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertTrue("now in Deleted people" in error, error)
+        assertTrue(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+        ownerDisk.failNew = { false }
+        assertNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertFalse(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+    }
+
+    @Test
+    fun aBackupThatMovedIsNeverCalledUnchangedWhenTheRetryGetsLessFar() = runTest {
+        family()
+        // It moved and couldn't be put back; then the second try can't even look at their folder.
+        ownerDisk.failNew = { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") }
+        ownerDisk.movesAllowed = 1
+        ownerDisk.onMoved = { ownerDisk.failLook = { it == "users/$ashaId" } }
+        val error = assertNotNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertFalse("nothing was changed" in error, error)
+        assertTrue("now in Deleted people" in error, error)
+        assertEquals(5, deletedPhotos().size)
+    }
+
+    @Test
+    fun closingTheFamilyNeverCallsABackupThatMayHaveMovedUnchanged() = runTest {
+        owner.connect(connection)
+        owner.createFamily("Owner", "4821")
+        val ownerId = owner.joined!!.me.userId
+        disk.mkdirs("users/$ownerId/albums/Camera/2026/10")
+        disk.createNew("users/$ownerId/albums/Camera/2026/10/IMG_1.jpg", byteArrayOf(1))
+        ownerDisk.loseMoveReply = true
+        ownerDisk.onMoved = { ownerPhone.offline = true }
+        val error = assertNotNull(owner.deleteFamily(deleteBackup = true))
+        assertFalse("nothing was changed" in error, error)
+        assertTrue("may already be in Deleted people" in error, error)
+        // The family's own files are only deleted after the move, so it is all there to try again.
+        ownerPhone.offline = false
+        assertTrue(disk.allFiles().any { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") })
+        assertNull(owner.deleteFamily(deleteBackup = true))
+        assertEquals(1, deletedPhotos().size)
+    }
+
+    @Test
+    fun aRemovalWhoseReplyWasLostStillCounts() = runTest {
+        family()
+        ownerDisk.loseNewReply = { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") }
+        assertNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertFalse(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+        assertTrue(photosOf(ashaId).isEmpty())
+    }
+
+    @Test
+    fun aMoveThatMayHaveHappenedIsNeverCalledUnchanged() = runTest {
+        family()
+        // The folder moves, the answer is lost, and then the drive can't be reached at all (review, 11 Dec).
+        ownerDisk.loseMoveReply = true
+        ownerDisk.onMoved = { ownerPhone.offline = true }
+        val error = assertNotNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertFalse("nothing was changed" in error, error)
+        assertTrue("may already be in Deleted people" in error, error)
+        ownerPhone.offline = false
+        ownerDisk.onMoved = {}
+        assertTrue(ownerSeesAsha())
+        assertNull(owner.removeMember(ashaId, deleteBackup = true))
+        assertFalse(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+    }
+
+    @Test
+    fun leavingWhoseReplyWasLostStillCounts() = runTest {
+        family()
+        ashaDisk.loseNewReply = { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") }
+        assertNull(asha.leaveFamily(deleteBackup = true))
+        assertFalse(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+        assertTrue(photosOf(ashaId).isEmpty())
+    }
+
+    @Test
+    fun closingTheScreenHalfWayStillFinishesTheRemoval() = runTest {
+        family()
+        val removing = launch { owner.removeMember(ashaId, deleteBackup = true) }
+        ownerDisk.onMoved = { removing.cancel() }
+        removing.join()
+        assertEquals(5, deletedPhotos().size)
+        assertFalse(ownerSeesAsha())
     }
 
     @Test
@@ -121,6 +273,70 @@ class DeleteBackupTest {
         assertEquals(5, photosOf(ashaId).size)
         assertTrue(deletedPhotos().isEmpty())
         assertTrue(owner.deletedPeople!!.isEmpty())
+    }
+
+    @Test
+    fun aBackupComesBackEvenWhenTheirPhoneWasStillBackingUp() = runTest {
+        family()
+        assertNull(owner.removeMember(ashaId, deleteBackup = true))
+        // Seen on the emulator (11 Dec): their phone wrote its last list where the folder was, which blocked Bring back.
+        disk.mkdirs("users/$ashaId/manifests/device-asha-2")
+        disk.createNew("users/$ashaId/manifests/device-asha-2/m-1.json", byteArrayOf(1))
+        owner.loadDeletedPeople()
+        assertNull(owner.restoreDeletedPerson(owner.deletedPeople!!.single()))
+        assertEquals(5, photosOf(ashaId).size)
+        assertTrue(disk.exists("users/$ashaId/manifests/device-asha-2/m-1.json"))
+        assertTrue(disk.allFiles().none { it.startsWith("${DeletedPeople.ROOT}/") })
+    }
+
+    /** Asha was removed with her backup, and then her phone wrote [file] where her folder was. */
+    private suspend fun removedWhileBackingUp(file: String) {
+        family()
+        assertNull(owner.removeMember(ashaId, deleteBackup = true))
+        disk.mkdirs("users/$ashaId/${file.substringBeforeLast('/')}")
+        disk.createNew("users/$ashaId/$file", byteArrayOf(99))
+        owner.loadDeletedPeople()
+    }
+
+    @Test
+    fun whatCantBePutWithABackupIsSaidAndStaysInTheList() = runTest {
+        removedWhileBackingUp("albums/Camera/2026/10/IMG_1.jpg")
+        val said = assertNotNull(owner.restoreDeletedPerson(owner.deletedPeople!!.single()))
+        assertTrue("is back" in said && "1 of the files" in said, said)
+        assertEquals(5, photosOf(ashaId).size)
+        assertEquals(1, disk.read("users/$ashaId/albums/Camera/2026/10/IMG_1.jpg")[0].toInt())
+        assertEquals(1, deletedPhotos().size)
+        assertNull(owner.deletedPeople!!.single().name)
+    }
+
+    @Test
+    fun closingTheScreenHalfWayStillFinishesBringingItBack() = runTest {
+        removedWhileBackingUp("manifests/device-asha-2/m-1.json")
+        val bringing = launch { owner.restoreDeletedPerson(owner.deletedPeople!!.single()) }
+        ownerDisk.onMoved = { bringing.cancel() }
+        bringing.join()
+        assertEquals(5, photosOf(ashaId).size)
+        assertTrue(disk.exists("users/$ashaId/manifests/device-asha-2/m-1.json"))
+        assertTrue(disk.allFiles().none { it.startsWith("${DeletedPeople.ROOT}/") })
+    }
+
+    @Test
+    fun aFolderInUseBySomeoneStillInTheFamilyIsNeverMovedToBringAnOldOneBack() = runTest {
+        family()
+        // Removing her stopped half way, so she is still in the family and her phone went on backing up.
+        ownerDisk.failNew = { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") }
+        ownerDisk.movesAllowed = 1
+        assertNotNull(owner.removeMember(ashaId, deleteBackup = true))
+        ownerDisk.failNew = { false }
+        ownerDisk.movesAllowed = Int.MAX_VALUE
+        val new = "users/$ashaId/albums/Camera/2026/10/IMG_9.jpg"
+        disk.mkdirs("users/$ashaId/albums/Camera/2026/10")
+        disk.createNew(new, byteArrayOf(9))
+        owner.loadDeletedPeople()
+        val error = assertNotNull(owner.restoreDeletedPerson(owner.deletedPeople!!.single()))
+        assertTrue("in use again" in error, error)
+        assertTrue(disk.exists(new))
+        assertEquals(5, deletedPhotos().size)
     }
 
     @Test
@@ -184,14 +400,30 @@ class DeleteBackupTest {
     }
 
     @Test
-    fun leaveAndDeleteBackupSaysSoWhenTheFolderCouldNotBeMoved() = runTest {
+    fun someoneWhoseFolderCantMoveStaysInTheFamilySoTheyCanTryAgain() = runTest {
         family()
         ashaDisk.failMove = true
-        // Reported as success before (audit UX-201).
-        assertNotNull(asha.leaveFamily(deleteBackup = true))
+        // Reported as success before (audit UX-201); then they had left with their backup stranded on the drive.
+        val error = assertNotNull(asha.leaveFamily(deleteBackup = true))
+        assertTrue("nothing was changed" in error, error)
         assertEquals(5, photosOf(ashaId).size)
-        owner.refresh()
-        assertFalse(owner.joined!!.household.members.any { it.userId == ashaId })
+        assertNotNull(asha.joined)
+        assertTrue(ownerSeesAsha())
+        ashaDisk.failMove = false
+        assertNull(asha.leaveFamily(deleteBackup = true))
+        assertNull(asha.joined)
+        assertFalse(ownerSeesAsha())
+        assertEquals(5, deletedPhotos().size)
+    }
+
+    @Test
+    fun leavingThatFailsAfterTheMovePutsTheBackupBack() = runTest {
+        family()
+        ashaDisk.failNew = { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") }
+        assertNotNull(asha.leaveFamily(deleteBackup = true))
+        assertTrue(ownerSeesAsha())
+        assertEquals(5, photosOf(ashaId).size)
+        assertTrue(disk.allFiles().none { it.startsWith("${DeletedPeople.ROOT}/") })
     }
 
     @Test
@@ -234,7 +466,9 @@ class DeleteBackupTest {
         disk.mkdirs("users/$ownerId/albums/Camera/2026/10")
         disk.createNew("users/$ownerId/albums/Camera/2026/10/IMG_1.jpg", byteArrayOf(1))
         ownerDisk.failMove = true
-        assertNotNull(owner.deleteFamily(deleteBackup = true))
+        val error = assertNotNull(owner.deleteFamily(deleteBackup = true))
+        assertTrue("nothing was changed" in error, error)
+        assertNotNull(owner.joined)
         assertTrue(disk.allFiles().any { it.startsWith("${HouseholdStore.HOUSEHOLD_DIR}/") })
         assertTrue(disk.exists("users/$ownerId/albums/Camera/2026/10/IMG_1.jpg"))
     }

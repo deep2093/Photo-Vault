@@ -34,6 +34,26 @@ class DeletedPeopleTest {
         var failMove = false
         var loseMoveReply = false
 
+        /** Loses the reply of the folder move after this many more; null for none. */
+        var loseReplyAfter: Int? = null
+
+        /** Folders that won't move because a file in them is open. */
+        var refuse: suspend (String) -> Boolean = { false }
+
+        /** Files that can't be moved because the connection drops just then. */
+        var dropAt: (String) -> Boolean = { false }
+
+        override suspend fun rename(from: String, to: String): Boolean {
+            if (dropAt(from)) throw IllegalStateException("connection dropped (test)")
+            return inner.rename(from, to)
+        }
+
+        /** Folders that are only links to somewhere else on the drive. */
+        var isLink: (String) -> Boolean = { false }
+
+        override suspend fun list(path: String) =
+            inner.list(path).map { if (isLink(DrivePaths.join(path, it.name))) it.copy(isLink = true) else it }
+
         override suspend fun delete(path: String) {
             if (failIf(path)) throw IllegalStateException("connection dropped (test)")
             deleted += path
@@ -41,12 +61,14 @@ class DeletedPeopleTest {
         }
 
         override suspend fun renameFolder(from: String, to: String): Boolean {
-            if (failMove) throw IllegalStateException("folder in use (test)")
+            if (failMove || refuse(from)) throw IllegalStateException("folder in use (test)")
             val moved = inner.renameFolder(from, to)
-            if (loseMoveReply) {
+            if (loseMoveReply || loseReplyAfter == 0) {
                 loseMoveReply = false
+                loseReplyAfter = null
                 throw IllegalStateException("reply lost (test)")
             }
+            loseReplyAfter = loseReplyAfter?.minus(1)
             return moved
         }
     }
@@ -108,6 +130,18 @@ class DeletedPeopleTest {
     }
 
     @Test
+    fun aMoveWhoseReplyWasLostIsNotTakenForOneThatDidNothing() = runTest {
+        backup()
+        val flaky = Flaky(drive).apply { loseMoveReply = true }
+        assertFailsWith<DeletedPeople.MoveUnclear> { DeletedPeople(flaky).move(ASHA, "Asha", now = 5_000L) }
+        // It did move, and its note still says whose it is.
+        assertFalse(drive.exists("users/$ASHA"))
+        val listed = people.list().single()
+        assertEquals("Asha", listed.name)
+        assertTrue(listed.restorable)
+    }
+
+    @Test
     fun theOwnerCanBringItBackExactlyAsItWas() = runTest {
         val before = backup()
         val entry = people.move(ASHA, "Asha", now = 5_000L)!!
@@ -140,6 +174,113 @@ class DeletedPeopleTest {
         assertFailsWith<NotAllowed> { people.restore(entry, now = 6_000L) }
         assertTrue(people.list().single().restorable)
         assertContentEquals(byteArrayOf(9), drive.read("users/$ASHA/albums/new.jpg"))
+    }
+
+    /** Her phone was backing up when the folder moved: it starts the folder again for its last list of photos. */
+    private suspend fun lateList(at: DriveFileSystem = drive) {
+        at.mkdirs("users/$ASHA/active")
+        at.mkdirs("users/$ASHA/manifests/phone-1")
+        at.createNew("users/$ASHA/manifests/phone-1/0002.json", byteArrayOf(9))
+    }
+
+    @Test
+    fun theLastListAPhoneWroteAfterTheMoveGoesBackWithTheRest() = runTest {
+        // Seen on the test drive (11 Dec): that folder blocked Bring back until the 30 days were up.
+        val before = backup()
+        val entry = people.move(ASHA, "Asha", now = 5_000L)!!
+        lateList()
+        assertEquals(0, people.restore(entry, now = 6_000L, stillInFamily = false))
+        before.forEachIndexed { i, p -> assertContentEquals(byteArrayOf(i.toByte()), drive.read(p)) }
+        assertContentEquals(byteArrayOf(9), drive.read("users/$ASHA/manifests/phone-1/0002.json"))
+        assertTrue(drive.list(DeletedPeople.ROOT).isEmpty(), drive.list(DeletedPeople.ROOT).toString())
+    }
+
+    @Test
+    fun aRefusedBringBackLeavesEverythingWhereItWas() = runTest {
+        // Seen on the test drive (11 Dec) with a photo of the backup open on the PC: her last list was left here by itself.
+        val before = backup()
+        val entry = people.move(ASHA, "Asha", now = 5_000L)!!
+        lateList()
+        val flaky = Flaky(drive).apply { refuse = { it == entry.folder && !drive.exists("users/$ASHA") } }
+        val all = drive.allFiles().toSet()
+        assertFailsWith<IllegalStateException> { DeletedPeople(flaky).restore(entry, now = 6_000L, stillInFamily = false) }
+        assertEquals(all, drive.allFiles().toSet())
+        assertEquals(listOf(entry), people.list())
+        people.restore(entry, now = 7_000L, stillInFamily = false)
+        assertTrue(before.all { drive.exists(it) } && drive.exists("users/$ASHA/manifests/phone-1/0002.json"))
+        assertTrue(drive.list(DeletedPeople.ROOT).isEmpty())
+    }
+
+    @Test
+    fun aPhoneThatWritesAgainAtThatMomentChangesNothing() = runTest {
+        backup()
+        val entry = people.move(ASHA, "Asha", now = 5_000L)!!
+        lateList()
+        // Her last list is set aside, and before the backup can go back her phone starts the folder once more.
+        val flaky = Flaky(drive)
+        flaky.refuse = {
+            if (it == entry.folder && !drive.exists("users/$ASHA")) {
+                drive.mkdirs("users/$ASHA/active")
+                drive.createNew("users/$ASHA/active/phone-1.json", byteArrayOf(8))
+            }
+            false
+        }
+        assertFailsWith<NotAllowed> { DeletedPeople(flaky).restore(entry, now = 6_000L, stillInFamily = false) }
+        assertEquals(listOf(entry), people.list())
+        assertTrue(drive.exists("users/$ASHA/manifests/phone-1/0002.json") && drive.exists("users/$ASHA/active/phone-1.json"))
+    }
+
+    @Test
+    fun aListNeverGoesBackBeforeThePhotosItNames() = runTest {
+        backup()
+        val entry = people.move(ASHA, "Asha", now = 5_000L)!!
+        lateList()
+        drive.mkdirs("users/$ASHA/albums/Camera/2026/12")
+        drive.createNew("users/$ASHA/albums/Camera/2026/12/LATE.jpg", byteArrayOf(5))
+        val flaky = Flaky(drive).apply { dropAt = { it.endsWith("/LATE.jpg") } }
+        assertEquals(2, DeletedPeople(flaky).restore(entry, now = 6_000L, stillInFamily = false))
+        // The backup is back. The photo that couldn't go with it and the list that names it wait here together.
+        assertTrue(drive.exists("users/$ASHA/albums/Camera/2026/10/IMG_1.jpg"))
+        assertFalse(drive.exists("users/$ASHA/manifests/phone-1/0002.json"))
+        val left = people.list().single()
+        assertFalse(left.hasNote)
+        assertTrue(drive.exists("${left.folder}/manifests/phone-1/0002.json") && drive.exists("${left.folder}/albums/Camera/2026/12/LATE.jpg"))
+    }
+
+    @Test
+    fun whatCantGoBackWithTheRestIsKeptAndNeverDeletedByItself() = runTest {
+        backup()
+        val entry = people.move(ASHA, "Asha", now = 5_000L)!!
+        drive.mkdirs("users/$ASHA/secured")
+        drive.createNew("users/$ASHA/secured/recovery.pxr", byteArrayOf(9))
+        assertEquals(1, people.restore(entry, now = 6_000L, stillInFamily = false))
+        // Never over anything: the backup's own file is back in its place, and the other one is still here.
+        assertContentEquals(byteArrayOf(3), drive.read("users/$ASHA/secured/recovery.pxr"))
+        val left = people.list().single()
+        assertFalse(left.hasNote)
+        people.purgeExpired(now = 6_000L + 60 * DAY)
+        assertContentEquals(byteArrayOf(9), drive.read("${left.folder}/secured/recovery.pxr"))
+    }
+
+    @Test
+    fun aDropAtAnyStepOfPuttingItTogetherLosesNothing() = runTest {
+        for (step in 0..2) {
+            val disk = MemoryDrive()
+            val flaky = Flaky(disk)
+            val withDrops = DeletedPeople(flaky)
+            val photo = "users/$ASHA/albums/Camera/2026/10/IMG_1.jpg"
+            disk.mkdirs(DrivePaths.parent(photo))
+            disk.createNew(photo, byteArrayOf(1))
+            val entry = withDrops.move(ASHA, "Asha", now = 5_000L)!!
+            lateList(disk)
+            flaky.loseReplyAfter = step
+            assertFailsWith<IllegalStateException>("step $step") { withDrops.restore(entry, now = 6_000L, stillInFamily = false) }
+            withDrops.restore(entry, now = 7_000L, stillInFamily = false)
+            assertContentEquals(byteArrayOf(1), disk.read(photo), "step $step")
+            // Her last list went back too, or it waits here for the owner.
+            assertEquals(1, disk.allFiles().count { it.endsWith("manifests/phone-1/0002.json") }, "step $step")
+            assertTrue(withDrops.list().none { it.hasNote }, "step $step")
+        }
     }
 
     @Test
@@ -179,6 +320,36 @@ class DeletedPeopleTest {
         assertEquals(0, withDrops.purge(left))
         assertTrue(withDrops.list().isEmpty())
         assertTrue(drive.allFiles().none { it.startsWith(DeletedPeople.ROOT) })
+    }
+
+    /** A folder in her backup that someone made a link on the drive: what it shows belongs to another person. */
+    private suspend fun linkTo(theirs: String, folder: String): Flaky {
+        drive.mkdirs(folder)
+        drive.createNew("$folder/$theirs", byteArrayOf(7))
+        return Flaky(drive).apply { isLink = { it.endsWith("/albums/Linked") } }
+    }
+
+    @Test
+    fun deletingForGoodNeverGoesIntoALink() = runTest {
+        backup()
+        val linked = linkTo("theirs.jpg", "users/$ASHA/albums/Linked")
+        val withLink = DeletedPeople(linked)
+        val entry = withLink.move(ASHA, "Asha", now = 5_000L)!!
+        assertEquals(1, withLink.purge(entry))
+        // Hers are gone, what the link shows is not, and it says it isn't finished.
+        assertEquals(listOf("theirs.jpg"), drive.allFiles().filter { !it.endsWith(".json") }.map { it.substringAfterLast('/') })
+        assertFalse(withLink.list().single().restorable)
+    }
+
+    @Test
+    fun puttingABackupTogetherNeverGoesIntoALink() = runTest {
+        backup()
+        val entry = people.move(ASHA, "Asha", now = 5_000L)!!
+        val linked = linkTo("theirs.jpg", "users/$ASHA/albums/Linked")
+        DeletedPeople(linked).restore(entry, now = 6_000L, stillInFamily = false)
+        assertTrue(drive.exists("users/$ASHA/albums/Camera/2026/10/IMG_1.jpg"))
+        assertFalse(drive.exists("users/$ASHA/albums/Linked/theirs.jpg"))
+        assertContentEquals(byteArrayOf(7), drive.read("${people.list().single().folder}/albums/Linked/theirs.jpg"))
     }
 
     @Test

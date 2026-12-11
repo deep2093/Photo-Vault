@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.deepak.photovault.core.backup.isDriveOnly
 import com.deepak.photovault.core.media.MediaItem
 import com.deepak.photovault.designsystem.GlassButton
 import com.deepak.photovault.designsystem.GlassDialog
@@ -18,7 +19,8 @@ import com.deepak.photovault.designsystem.LocalGlassTheme
  *
  * Android normally asks with its own grey pop-up, which can't be changed. When Pixallery is allowed to "manage
  * media" (asked once), Android lets it delete without that pop-up, so Pixallery asks with this one instead.
- * Without that permission, Android's pop-up is used as before. Nothing is ever deleted without asking.
+ * Without that permission, Android's pop-up is used as before. Android only asks about photos on the phone, so with any
+ * that are only on the drive Pixallery always asks itself (A1, 11 Dec 2026). Nothing is ever deleted without asking.
  */
 @Stable
 class DeletePrompt {
@@ -43,7 +45,7 @@ class DeletePrompt {
         if (items.all { com.deepak.photovault.core.backup.DriveTimeline.pathOf(it.uri)?.let(::isGooglePath) == true }) {
             return actions.moveToRecentlyDeleted(items, onDone)
         }
-        ask(actions, DeleteText.trash(items), DeleteText.trashBody(items.size), "Move to bin", onDone) {
+        ask(actions, items, DeleteText.trash(items), DeleteText.trashBody(items.size), "Move to bin", onDone) {
             actions.moveToRecentlyDeleted(items) { ok ->
                 onDone(ok)
                 if (ok) onTrashed?.invoke(actions, items)
@@ -54,14 +56,14 @@ class DeletePrompt {
     /** Delete [items] for good (from Recently deleted), asking first. */
     fun deleteForever(actions: MediaActions, items: List<MediaItem>, onDone: (Boolean) -> Unit) {
         if (items.isEmpty()) return
-        ask(actions, DeleteText.forever(items), "This can't be undone.", "Delete", onDone) {
+        ask(actions, items, DeleteText.forever(items), "This can't be undone.", "Delete", onDone) {
             actions.deleteForever(items, onDone)
         }
     }
 
-    private fun ask(actions: MediaActions, title: String, body: String, confirm: String, onDone: (Boolean) -> Unit, go: () -> Unit) {
+    private fun ask(actions: MediaActions, items: List<MediaItem>, title: String, body: String, confirm: String, onDone: (Boolean) -> Unit, go: () -> Unit) {
         when {
-            actions.canDeleteWithoutAsking() -> request = Request(title, body, confirm) { yes -> if (yes) go() else onDone(false) }
+            actions.canDeleteWithoutAsking() || items.any { it.isDriveOnly } -> request = Request(title, body, confirm) { yes -> if (yes) go() else onDone(false) }
             !actions.deletePermissionOffered() -> request = Request(
                 title = "Nicer delete pop-ups?",
                 body = "Android asks with its own grey pop-up. Allow Pixallery to manage media and it asks with its own " +

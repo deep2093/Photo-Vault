@@ -293,7 +293,7 @@ fun RecentlyDeletedScreen(state: ShellState, gallery: GalleryState, actions: Med
         tileSpots = spots,
         selectAllItems = trashed.map { it.item },
         title = if (driveOnly) "Deleted from the drive" else "Recently deleted",
-        subtitle = if (trashed.isEmpty()) "Empty" else "${trashed.size} items",
+        subtitle = when (trashed.size) { 0 -> "Empty"; 1 -> "1 item"; else -> "${trashed.size} items" },
         state = state,
         gallery = gallery,
         actions = actions,

@@ -88,7 +88,11 @@ class BytesSource(private val bytes: ByteArray) : ByteSource {
     override fun close() = Unit
 }
 
-data class DriveEntry(val name: String, val isFolder: Boolean, val size: Long)
+/**
+ * One file or folder in a folder on the drive. [isLink]: it only points to a file or folder kept somewhere else, so
+ * nothing that deletes or moves files goes into it.
+ */
+data class DriveEntry(val name: String, val isFolder: Boolean, val size: Long, val isLink: Boolean = false)
 
 data class DriveSpace(val totalBytes: Long, val freeBytes: Long)
 

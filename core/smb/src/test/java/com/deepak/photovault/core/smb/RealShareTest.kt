@@ -13,11 +13,18 @@ import org.junit.Test
 import java.util.UUID
 
 /**
- * Against a real Samba share that CI starts (tools/start_test_share.sh). Skipped everywhere else.
- * Each test works in its own folder, so runs never interfere.
+ * Against a real SMB share: the Samba one CI starts (tools/start_test_share.sh), or a test share of your own, given with
+ * PV_SMB_HOST, PV_SMB_SHARE, PV_SMB_USER and PV_SMB_PASSWORD (a test share only, never the family drive). Skipped unless
+ * PV_SMB_FIXTURE=1. Each test works in its own folder, so runs never interfere.
  */
 class RealShareTest {
-    private val profile = SmbProfile(host = "127.0.0.1", share = "family", rootPath = "", username = "pvfixture", password = "ci-fixture-only")
+    private val profile = SmbProfile(
+        host = System.getenv("PV_SMB_HOST") ?: "127.0.0.1",
+        share = System.getenv("PV_SMB_SHARE") ?: "family",
+        rootPath = "",
+        username = System.getenv("PV_SMB_USER") ?: "pvfixture",
+        password = System.getenv("PV_SMB_PASSWORD") ?: "ci-fixture-only",
+    )
     private lateinit var root: String
 
     @Before
@@ -66,6 +73,25 @@ class RealShareTest {
             assertTrue(drive.exists("users/u2"))
             assertTrue(drive.renameFolder("deleted-people/1-u1", "users/u1"))
             assertArrayEquals(ByteArray(10) { 1 }, drive.read("users/u1/albums/Camera/a.jpg"))
+        }
+    }
+
+    @Test
+    fun aFolderWithAnOpenFileIsRefusedInPlainWordsAndStays() = runBlocking {
+        // A1 (11 Dec 2026, found on the emulator): the app only said "Access denied."
+        SmbDriveFileSystem(profile, root).use { drive ->
+            drive.mkdirs("users/u1/albums")
+            drive.createNew("users/u1/albums/a.jpg", ByteArray(10) { 1 })
+            drive.mkdirs("deleted-people")
+            SmbConnection(profile).use { computer ->
+                computer.open()
+                computer.openFile("$root/users/u1/albums/a.jpg").use {
+                    val error = runCatching { drive.renameFolder("users/u1", "deleted-people/1-u1") }.exceptionOrNull()
+                    assertTrue("$error", error is SmbFolderRefusedException)
+                }
+            }
+            assertArrayEquals(ByteArray(10) { 1 }, drive.read("users/u1/albums/a.jpg"))
+            assertTrue(drive.renameFolder("users/u1", "deleted-people/1-u1"))
         }
     }
 

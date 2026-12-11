@@ -7,9 +7,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
@@ -30,6 +35,7 @@ import com.deepak.photovault.designsystem.GlassDialog
 import com.deepak.photovault.designsystem.GlassTextField
 import com.deepak.photovault.designsystem.LocalGlassTheme
 import com.deepak.photovault.designsystem.SectionHeader
+import com.deepak.photovault.designsystem.WarningNote
 import com.deepak.photovault.designsystem.hapticClick
 import com.deepak.photovault.designsystem.motionSpec
 import kotlinx.coroutines.launch
@@ -70,7 +76,7 @@ internal fun DeletedPeopleCard(drive: DriveState) {
                 style = MaterialTheme.typography.bodySmall,
             )
             for (e in entries) {
-                Column(
+                Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
@@ -79,15 +85,19 @@ internal fun DeletedPeopleCard(drive: DriveState) {
                             chosen = e
                         })
                         .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(whoseBackup(e), color = theme.onGlass, style = MaterialTheme.typography.bodyLarge)
-                    Text(entryNote(e, drive.now()), color = theme.onGlassSecondary, style = MaterialTheme.typography.bodySmall)
+                    Column(Modifier.weight(1f)) {
+                        Text(whoseBackup(e), color = theme.onGlass, style = MaterialTheme.typography.bodyLarge)
+                        Text(entryNote(e, drive.now()), color = theme.onGlassSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = theme.onGlassSecondary)
                 }
             }
             drive.deletingFiles?.let { n ->
                 Text("Deleting from the drive… $n files", color = theme.onGlassSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
-            message?.let { Text(it, color = theme.onGlass, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
+            message?.let { WarningNote(it, Modifier.padding(top = 8.dp)) }
         }
     }
 
@@ -114,8 +124,8 @@ internal fun DeletedPeopleCard(drive: DriveState) {
         ) {
             Text(
                 if (e.restorable) {
-                    "Bring back puts the folder back on the drive as it was, so you can see its photos again. It doesn't add " +
-                        "the person back to the family."
+                    "Bring back puts the folder back on the drive as it was, where you can open its photos from a computer (not " +
+                        "Private ones). It doesn't add the person back to the family: if they join again, they get a new folder."
                 } else {
                     "This backup was part way through being deleted, so it can only be deleted now."
                 },
@@ -127,6 +137,7 @@ internal fun DeletedPeopleCard(drive: DriveState) {
 
     typing?.let { e ->
         var word by remember(e) { mutableStateOf("") }
+        var askedWithoutWord by remember(e) { mutableStateOf(false) }
         val ready = word.trim().equals("DELETE", ignoreCase = true)
         GlassDialog(
             title = "Delete for good?",
@@ -135,7 +146,7 @@ internal fun DeletedPeopleCard(drive: DriveState) {
                 GlassButton("Cancel", onClick = { typing = null })
                 GlassButton("Delete", danger = true, onClick = {
                     if (!ready) {
-                        toast("Type DELETE first.")
+                        askedWithoutWord = true
                         return@GlassButton
                     }
                     typing = null
@@ -154,6 +165,8 @@ internal fun DeletedPeopleCard(drive: DriveState) {
                 style = MaterialTheme.typography.bodyMedium,
             )
             GlassTextField(word, { word = it }, label = "Type DELETE", modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+            // In the dialog, not a toast: a toast is dimmed behind it and easy to miss (seen on the emulator, 11 Dec).
+            if (askedWithoutWord && !ready) WarningNote("Type the word DELETE first.")
         }
     }
 

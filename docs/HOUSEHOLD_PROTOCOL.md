@@ -20,6 +20,8 @@ PhotoVault/
     requests/<device-id>.json a phone asking to join
   users/<user-id>/
     originals/  videos/  manifests/  thumbnails/  recently-deleted/
+  deleted-people/<time>-<user-id>/      a deleted backup, kept for 30 days (see "Deleted people")
+  deleted-people/<time>-<user-id>.json  its note: whose it was and when it was deleted
 ```
 
 - A household file holds: format version, household ID, revision, owner's user ID, the owner PIN hash,
@@ -76,7 +78,7 @@ below, the default space and the owner PIN. Settings → Family shows them; othe
 
 - The PIN is 4 to 8 digits, stored as PBKDF2-SHA256 (120,000 rounds, random 16-byte salt) in the household
   file. Wrong PINs lock for 30 seconds after 5 tries, doubling up to 15 minutes.
-- Removing a person keeps their photos on the drive unless the owner also chooses "delete backup"; their place in
+- Removing a person keeps their photos on the drive unless the owner also chooses "delete backup" (below); their place in
   the family goes, their Family Album additions leave the album, and any `users/<anyone>/keys/helper-<them>.bin`
   (spare Private keys left for them to help with) are deleted (16 Nov). A removed phone forgets the drive's details
   the next time it reads a newer family file (never on an older copy). The owner can't be removed, and a phone
@@ -86,6 +88,25 @@ below, the default space and the owner PIN. Settings → Family shows them; othe
   and they can take those out). Everyone still backs up their own phone. The owner always can add; owner-only, with
   the PIN, like other owner actions.
 - Space limits are enforced by backup (Phase 4). Phase 3 shows them and how much each folder uses.
+
+## Deleted people (A1, 11 Dec 2026)
+
+"Delete backup", when someone leaves, is removed or closes the family, deletes nothing at once. Code: `DeletedPeople`.
+
+- The note is written first, then the whole `users/<user-id>` folder moves to `deleted-people/` in one step. Only then
+  does the person leave the family. If the folder can't move (a file in it is open, the drive is out of reach), nothing
+  changes; if leaving the family then fails, the folder goes back.
+- The owner can bring it back from Storage for 30 days, with the PIN. The owner's phone then deletes it for good, but only
+  a folder whose note matches; anything else waits for the owner. "Delete now" needs the PIN and the word DELETE.
+- Deleting for good first renames the folder to `<time>-<user-id>.purging`, so it can't be brought back half deleted. The
+  lists of what was backed up go last and the note goes at the very end. It never goes into a link (seen on Windows
+  drives; Samba shows a link as an ordinary folder): a backup with one stays listed until the link is taken away from a
+  computer.
+- A phone that was backing up when its person was removed can write a last list to `users/<user-id>` after the move. Bring
+  back sets that aside, brings the backup back, then puts the two together, never over anything. It does this only for
+  someone who is no longer in the family. What can't be put together stays in `deleted-people/` without a note, so it is
+  never deleted by itself.
+- Bringing a backup back doesn't connect it to the person again: someone who rejoins gets a new ID and a new folder.
 
 ## What this protects against, and what it doesn't
 

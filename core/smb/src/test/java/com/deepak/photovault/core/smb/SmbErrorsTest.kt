@@ -30,6 +30,17 @@ class SmbErrorsTest {
         assertEquals("5f0c2b1e-1111-4a2b-9c3d-abcdef012345", SmbErrors.usableServerId("5F0C2B1E-1111-4A2B-9C3D-ABCDEF012345"))
     }
 
+    @Test fun aFolderTheDriveWontMoveIsSaidWithWhatToDo() {
+        // A1 (11 Dec 2026): it only said "Access denied." when a photo in it was open on a computer.
+        val said = SmbErrors.describe(SmbFolderRefusedException())
+        assertTrue(said, "open on a computer" in said && "try again" in said)
+        // It is just as often a backup that is running, on this phone or theirs (seen on the emulator).
+        assertTrue(said, "backup may be running" in said)
+        // Reconnecting wouldn't help, so it isn't tried.
+        assertFalse(SmbErrors.isTransient(SmbFolderRefusedException()))
+        assertFalse(SmbErrors.isUnreachable(SmbFolderRefusedException()))
+    }
+
     @Test fun permanentOrCancelledCausesAreNotRetried() {
         assertFalse(
             SmbErrors.isTransient(

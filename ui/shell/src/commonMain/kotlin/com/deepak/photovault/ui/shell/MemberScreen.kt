@@ -383,7 +383,8 @@ fun MemberScreen(
             )
             if (!drive.viewOnlyHere) OnlyOnDriveNote(only)
             Text(
-                "Keep backup: your photos stay on the drive and the owner can still see them. Delete backup: your whole backup, " +
+                "Keep backup: your photos stay on the drive, where the owner can open them from a computer (not Private ones). " +
+                    "Delete backup: your whole backup, " +
                     "with your Secured folder's copy and its recovery file, moves to Deleted people on the drive. The owner can bring it " +
                     "back for 30 days; then it is deleted for good. The photos on your phone stay.",
                 color = theme.onGlassSecondary,
@@ -456,7 +457,8 @@ fun MemberScreen(
                 modifier = Modifier.padding(top = 8.dp),
             )
             Text(
-                "Keep backup: their photos stay on the drive and you can still see them. Delete backup: their whole backup, with " +
+                "Keep backup: their photos stay on the drive, where you can open them from a computer (not Private ones). " +
+                    "Delete backup: their whole backup, with " +
                     "their Secured folder's copy and its recovery file, moves to Deleted people. You can bring it back from Storage " +
                     "for 30 days; then it is deleted for good.",
                 color = theme.onGlassSecondary,

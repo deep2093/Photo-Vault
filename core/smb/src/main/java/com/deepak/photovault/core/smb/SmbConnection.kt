@@ -47,6 +47,8 @@ data class SmbEntry(
     val size: Long,
     val modified: Long,
     val isReparsePoint: Boolean = false,
+    /** It stands for a file or folder kept somewhere else, unlike one Windows only keeps compressed or in the cloud. */
+    val isLink: Boolean = false,
 )
 
 /**
@@ -111,13 +113,16 @@ class SmbConnection(private val profile: SmbProfile) : Closeable {
                 info.fileAttributes,
                 FileAttributes.FILE_ATTRIBUTE_DIRECTORY,
             )
+            val reparse = EnumWithValue.EnumUtils.isSet(info.fileAttributes, FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT)
             result.add(
                 SmbEntry(
                     name = name,
                     isDirectory = isDir,
                     size = info.endOfFile,
                     modified = info.lastWriteTime.toEpochMillis(),
-                    isReparsePoint = EnumWithValue.EnumUtils.isSet(info.fileAttributes, FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT),
+                    isReparsePoint = reparse,
+                    // For a reparse point, a listing gives its tag here (MS-FSCC 2.4.17).
+                    isLink = reparse && (info.eaSize and NAME_SURROGATE) != 0L,
                 ),
             )
         }
@@ -348,7 +353,8 @@ class SmbConnection(private val profile: SmbProfile) : Closeable {
 
     /**
      * Moves a folder and everything in it in one step, never replacing (A1, 11 Dec 2026: Deleted people). Returns false
-     * when [to] is already there. The server refuses while a file inside is open, and then nothing moves.
+     * when [to] is already there. The server refuses while a file inside is open: then nothing moves and
+     * [SmbFolderRefusedException] is thrown.
      */
     fun renameFolderNoReplace(from: String, to: String): Boolean = try {
         renamePath(from, to, directory = true)
@@ -357,8 +363,11 @@ class SmbConnection(private val profile: SmbProfile) : Closeable {
         if (e.message != "Destination already exists") throw e
         false
     } catch (e: SMBApiException) {
-        if (e.status != NtStatus.STATUS_OBJECT_NAME_COLLISION) throw e
-        false
+        when (e.status) {
+            NtStatus.STATUS_OBJECT_NAME_COLLISION -> false
+            NtStatus.STATUS_ACCESS_DENIED, NtStatus.STATUS_SHARING_VIOLATION -> throw SmbFolderRefusedException()
+            else -> throw e
+        }
     }
 
     /** Deletes one file. Never folders. Does nothing when it is already gone. */
@@ -413,12 +422,20 @@ class SmbConnection(private val profile: SmbProfile) : Closeable {
         session = null
         client = null
     }
+
+    private companion object {
+        /** Set in a reparse point's tag when it stands for another file or folder: links and junctions (MS-FSCC 2.1.2.1). */
+        const val NAME_SURROGATE = 0x20000000L
+    }
 }
 
 class SmbSecurityException : IOException("Required SMB encryption was not negotiated")
 
 /** A different SMB server answered at the address: the sign-in was not sent. */
 class SmbWrongServerException : java.io.IOException("Not the family drive")
+
+/** The drive wouldn't move a folder: a file inside is open somewhere, or this login may not move it (A1, 11 Dec 2026). */
+class SmbFolderRefusedException : IOException("The drive refused to move the folder")
 
 object SmbErrors {
     /** A server ID worth remembering: present and not all zeros. */
@@ -433,7 +450,7 @@ object SmbErrors {
         var network = false
         while (cause != null) {
             when (cause) {
-                is SMBApiException, is SmbSecurityException, is IllegalArgumentException -> return false
+                is SMBApiException, is SmbSecurityException, is SmbFolderRefusedException, is IllegalArgumentException -> return false
                 is TransportException, is IOException -> network = true
             }
             cause = cause.cause
@@ -472,6 +489,8 @@ object SmbErrors {
         while (cause != null) {
             when (cause) {
                 is SmbSecurityException -> return "This server did not negotiate the required SMB encryption. Check its SMB3 security settings."
+                is SmbFolderRefusedException -> return "The drive refused to move the folder. A backup may be running, or a photo in it may be open on a computer: " +
+                    "wait for the backup or close the photo, then try again."
                 is IllegalArgumentException -> safeValidationMessage(cause.message)?.let { return it }
                 is SMBApiException -> return describeStatus(cause)
                 is java.io.FileNotFoundException -> return "File or folder no longer exists. Refresh the library."
@@ -512,7 +531,7 @@ object SmbErrors {
         var cause: Throwable? = e
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
         while (cause != null && seen.add(cause)) {
-            if (cause is SMBApiException || cause is SmbSecurityException || cause is IllegalArgumentException || cause is java.io.FileNotFoundException) return false
+            if (cause is SMBApiException || cause is SmbSecurityException || cause is SmbFolderRefusedException || cause is IllegalArgumentException || cause is java.io.FileNotFoundException) return false
             if (cause is InterruptedException || cause is java.io.InterruptedIOException && cause !is SocketTimeoutException) return false
             cause = cause.cause
         }

@@ -107,6 +107,9 @@ internal fun StorageContent(
     LaunchedEffect(source, drive.joined?.me?.userId) {
         if (source == StorageSource.DRIVE && drive.joined != null) {
             drive.loadBackupRecords(force = true)
+            // A1 (11 Dec 2026): what is deleted here goes to Recently deleted, so its row is read too. It said "Empty"
+            // after the app was reopened, until Photos was pulled down (seen on the emulator).
+            drive.loadDriveTrash()
             drive.refreshUsage()
         }
     }
@@ -269,7 +272,8 @@ internal fun StorageContent(
                     val binned = gallery.trashed.filter { it.item.isDriveOnly }
                     val binnedSize = DetailsFormat.size(binned.sumOf { it.item.sizeBytes })
                     val binnedNote = when (binned.size) {
-                        0 -> "Empty"
+                        // Never "Empty" before it has been read.
+                        0 -> if (drive.driveTrash == null) "" else "Empty"
                         1 -> "1 item · $binnedSize"
                         else -> "${LibraryCounts.grouped(binned.size)} items · $binnedSize"
                     }
@@ -554,7 +558,8 @@ private fun ToolRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title
     ) {
         androidx.compose.material3.Icon(icon, null, tint = theme.onGlass, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(14.dp))
-        Text(title, color = theme.onGlass, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1)
+        // Two lines: with a longer note beside it, "Recently deleted on the drive" was cut short (A1, 11 Dec 2026).
+        Text(title, color = theme.onGlass, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(note, color = theme.onGlassSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp).widthIn(max = 170.dp))
         androidx.compose.material3.Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = theme.onGlassSecondary)
     }

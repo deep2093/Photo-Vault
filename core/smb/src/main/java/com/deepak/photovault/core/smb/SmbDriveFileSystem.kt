@@ -56,7 +56,7 @@ class SmbDriveFileSystem(private val profile: SmbProfile, root: String) : DriveF
 
     override suspend fun list(path: String): List<DriveEntry> = call { c ->
         try {
-            c.list(full(path)).map { DriveEntry(it.name, it.isDirectory, it.size) }
+            c.list(full(path)).map { DriveEntry(it.name, it.isDirectory, it.size, it.isLink) }
         } catch (e: SMBApiException) {
             if (e.notFound()) emptyList() else throw e
         }
