@@ -346,6 +346,21 @@ class SmbConnection(private val profile: SmbProfile) : Closeable {
         false
     }
 
+    /**
+     * Moves a folder and everything in it in one step, never replacing (A1, 11 Dec 2026: Deleted people). Returns false
+     * when [to] is already there. The server refuses while a file inside is open, and then nothing moves.
+     */
+    fun renameFolderNoReplace(from: String, to: String): Boolean = try {
+        renamePath(from, to, directory = true)
+        true
+    } catch (e: IllegalArgumentException) {
+        if (e.message != "Destination already exists") throw e
+        false
+    } catch (e: SMBApiException) {
+        if (e.status != NtStatus.STATUS_OBJECT_NAME_COLLISION) throw e
+        false
+    }
+
     /** Deletes one file. Never folders. Does nothing when it is already gone. */
     fun deleteFile(path: String) {
         val disk = share ?: throw IOException("Not connected")

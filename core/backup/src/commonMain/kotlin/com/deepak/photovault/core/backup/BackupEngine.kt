@@ -619,6 +619,20 @@ class BackupCatalog(
         return own
     }
 
+    /**
+     * A1 (11 Dec 2026, audit DATA-007): a note in the trash is only believed when its file is directly in this person's
+     * trash and its photo was in their own folder. Anyone can write to the drive, so a note pointing anywhere else is
+     * never shown, put back or deleted.
+     */
+    private fun isOwnNote(t: TrashedBackup): Boolean {
+        val path = runCatching { DrivePaths.check(t.trashPath) }.getOrNull() ?: return false
+        val photo = runCatching { DrivePaths.check(t.record.drivePath) }.getOrNull() ?: return false
+        return path == t.trashPath && DrivePaths.parent(path) == trashFiles && path.length > trashFiles.length + 1 &&
+            photo == t.record.drivePath && photo.startsWith("$userFolder/") && !photo.contains("..")
+    }
+
+    private fun requireOwnNotes(items: List<TrashedBackup>) = require(items.all(::isOwnNote)) { "Only your own backups can be changed" }
+
     private suspend fun writeManifest(deviceId: String, now: Long, records: List<BackupRecord>, removed: List<String>) {
         val folder = DrivePaths.join(manifests, deviceId)
         drive.mkdirs(folder)
@@ -684,7 +698,7 @@ class BackupCatalog(
             } catch (_: Exception) {
                 null
             }
-        }.sortedByDescending { it.deletedAtMillis }
+        }.filter(::isOwnNote).sortedByDescending { it.deletedAtMillis }
     }
 
     /**
@@ -692,10 +706,10 @@ class BackupCatalog(
      * back (21 Nov: the app shows them again straight away).
      */
     suspend fun restore(items: List<TrashedBackup>, deviceId: String, now: Long): List<TrashedBackup> {
+        requireOwnNotes(items)
         val restored = mutableListOf<TrashedBackup>()
         val back = mutableListOf<BackupRecord>()
         for (t in items) {
-            own(listOf(t.record))
             val ok = try {
                 drive.mkdirs(t.record.drivePath.substringBeforeLast('/'))
                 drive.rename(t.trashPath, t.record.drivePath)
@@ -714,8 +728,8 @@ class BackupCatalog(
 
     /** Deletes backups from the trash for good. */
     suspend fun deleteForever(items: List<TrashedBackup>) {
+        requireOwnNotes(items)
         for (t in items) {
-            own(listOf(t.record))
             try {
                 drive.delete(t.trashPath)
             } catch (_: DriveNotFound) {

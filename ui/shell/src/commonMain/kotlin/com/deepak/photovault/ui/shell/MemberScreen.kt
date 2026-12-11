@@ -66,7 +66,14 @@ import kotlinx.coroutines.launch
  * phones or remove the person; everyone else sees their own space only.
  */
 @Composable
-fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: MediaActions) {
+fun MemberScreen(
+    userId: String,
+    state: ShellState,
+    drive: DriveState,
+    actions: MediaActions,
+    /** This person's backup that is only on the drive, or null when the drive's list isn't read yet (A1, 11 Dec 2026). */
+    onlyOnDrive: () -> DriveOnlyCount? = { null },
+) {
     val theme = LocalGlassTheme.current
     val scope = rememberCoroutineScope()
     val toast = LocalToast.current
@@ -98,6 +105,21 @@ fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: 
     LaunchedEffect(member.role) { if (pendingRole == member.role) pendingRole = null }
     fun asOwner(action: () -> Unit) {
         if (drive.ownerUnlocked) action() else pinFor = action
+    }
+    // A1 (11 Dec 2026): after leaving, removing someone or closing the family this page has nothing left to show, so a
+    // problem (a backup that couldn't move) is said on the way out instead of being lost with the page.
+    fun finish(error: String?, done: String? = null) {
+        when {
+            error == null -> {
+                done?.let(toast)
+                state.back()
+            }
+            drive.joined?.household?.member(userId) == null -> {
+                toast(error)
+                state.back()
+            }
+            else -> message = error
+        }
     }
     // Whose picture changes (24 Oct): your own, everyone's view of you; the owner, everyone's view of anyone
     // (with the PIN); anyone else, a private picture only they see.
@@ -335,20 +357,22 @@ fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: 
         }
     }
     if (confirmLeave) {
-        // 10 Nov: everyone who leaves chooses what happens to their backup on the drive.
+        // 10 Nov: everyone who leaves chooses what happens to their backup on the drive. A1 (11 Dec 2026): what is only
+        // on the drive is said first, keeping the backup is the main choice, and a deleted one waits 30 days.
+        val only = remember { onlyOnDrive() }
         GlassDialog(
             title = "Leave the family?",
             onDismiss = { confirmLeave = false },
             buttons = {
                 GlassButton("Cancel", onClick = { confirmLeave = false })
-                GlassButton("Leave, keep backup", onClick = {
+                GlassButton("Leave, keep backup", primary = true, onClick = {
                     confirmLeave = false
-                    scope.launch { message = drive.leaveFamily(deleteBackup = false); if (message == null) state.back() }
+                    scope.launch { finish(drive.leaveFamily(deleteBackup = false)) }
                 })
                 // A view-only device (18 Nov) can't delete the backups the person's other devices made.
                 if (!drive.viewOnlyHere) GlassButton("Leave and delete backup", danger = true, onClick = {
                     confirmLeave = false
-                    scope.launch { message = drive.leaveFamily(deleteBackup = true); if (message == null) state.back() }
+                    scope.launch { finish(drive.leaveFamily(deleteBackup = true)) }
                 })
             },
         ) {
@@ -357,8 +381,11 @@ fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: 
                 color = theme.onGlass,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (!drive.viewOnlyHere) OnlyOnDriveNote(only)
             Text(
-                "Keep backup: your photos stay on the drive and the owner can still see them. Delete backup: all of your photos and videos on the drive are deleted for good. The ones on your phone stay.",
+                "Keep backup: your photos stay on the drive and the owner can still see them. Delete backup: your whole backup, " +
+                    "with your Secured folder's copy and its recovery file, moves to Deleted people on the drive. The owner can bring it " +
+                    "back for 30 days; then it is deleted for good. The photos on your phone stay.",
                 color = theme.onGlassSecondary,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp),
@@ -366,18 +393,19 @@ fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: 
         }
     }
     if (confirmDeleteFamily) {
+        val only = remember { onlyOnDrive() }
         GlassDialog(
             title = "Delete the family?",
             onDismiss = { confirmDeleteFamily = false },
             buttons = {
                 GlassButton("Cancel", onClick = { confirmDeleteFamily = false })
-                GlassButton("Delete, keep backup", onClick = {
+                GlassButton("Delete, keep backup", primary = true, onClick = {
                     confirmDeleteFamily = false
-                    asOwner { scope.launch { message = drive.deleteFamily(deleteBackup = false); if (message == null) state.back() } }
+                    asOwner { scope.launch { finish(drive.deleteFamily(deleteBackup = false)) } }
                 })
                 GlassButton("Delete with backup", danger = true, onClick = {
                     confirmDeleteFamily = false
-                    asOwner { scope.launch { message = drive.deleteFamily(deleteBackup = true); if (message == null) state.back() } }
+                    asOwner { scope.launch { finish(drive.deleteFamily(deleteBackup = true)) } }
                 })
             },
         ) {
@@ -386,8 +414,11 @@ fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: 
                 color = theme.onGlass,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            OnlyOnDriveNote(only)
             Text(
-                "Keep backup: your photos stay in the drive's Pixallery folder. Delete with backup: all of your photos and videos on the drive are deleted for good. The ones on your phone stay.",
+                "Keep backup: your photos stay in the drive's Pixallery folder. Delete with backup: your whole backup, with your " +
+                    "Secured folder's copy and its recovery file, moves to the drive's deleted-people folder. If you start a family on " +
+                    "this drive again within 30 days, you can bring it back from Storage. The photos on your phone stay.",
                 color = theme.onGlassSecondary,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp),
@@ -398,17 +429,15 @@ fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: 
         // 16 Nov: removing someone properly, with the same choice about their backup as leaving.
         fun remove(deleteBackup: Boolean) {
             confirmRemove = false
-            scope.launch {
-                message = drive.removeMember(member.userId, deleteBackup)
-                if (message == null) { toast("Removed from the family."); state.back() }
-            }
+            scope.launch { finish(drive.removeMember(member.userId, deleteBackup), done = "Removed from the family.") }
         }
         GlassDialog(
             title = "Remove ${member.name}?",
             onDismiss = { confirmRemove = false },
             buttons = {
                 GlassButton("Cancel", onClick = { confirmRemove = false })
-                GlassButton("Remove, keep backup", onClick = { remove(false) })
+                // A1 (11 Dec 2026): keeping their backup is the main choice.
+                GlassButton("Remove, keep backup", primary = true, onClick = { remove(false) })
                 GlassButton("Remove and delete backup", danger = true, onClick = { remove(true) })
             },
         ) {
@@ -418,8 +447,18 @@ fun MemberScreen(userId: String, state: ShellState, drive: DriveState, actions: 
                 color = theme.onGlass,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            // A1: this phone can't see theirs, so it can't count what is only on the drive; it says so instead.
+            val used = drive.usage[member.userId]?.usedBytes
             Text(
-                "Keep backup: their photos stay on the drive and you can still see them. Delete backup: all of their photos and videos on the drive are deleted for good.",
+                "Their backup${used?.let { " (${com.deepak.photovault.core.media.DetailsFormat.size(it)})" }.orEmpty()} may hold the only copies of some of their photos and videos.",
+                color = theme.onGlass,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Text(
+                "Keep backup: their photos stay on the drive and you can still see them. Delete backup: their whole backup, with " +
+                    "their Secured folder's copy and its recovery file, moves to Deleted people. You can bring it back from Storage " +
+                    "for 30 days; then it is deleted for good.",
                 color = theme.onGlassSecondary,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp),
@@ -591,4 +630,25 @@ private fun AskSpaceDialog(member: com.deepak.photovault.core.household.Member, 
         Text("New total: ${member.limitGb + extra} GB", color = theme.onGlass, style = MaterialTheme.typography.bodyMedium)
         com.deepak.photovault.designsystem.GlassTextField(note, { note = it.take(300) }, "Note (optional)", placeholder = "Holiday videos")
     }
+}
+
+/**
+ * What is only on the drive, said before a whole backup is deleted (A1, 11 Dec 2026, audit UX-201). With no count (the
+ * drive's list isn't read yet) it can only say "may".
+ */
+@Composable
+private fun OnlyOnDriveNote(count: DriveOnlyCount?) {
+    val theme = LocalGlassTheme.current
+    val keep = "Before you delete your backup, keep the ones you want with Backup > Restore to this phone."
+    val text = when {
+        count == null -> "Some of your photos and videos may be only on the drive. $keep"
+        count.items == 0 -> "Every photo and video in your backup is also on this phone."
+        else -> {
+            val size = com.deepak.photovault.core.media.DetailsFormat.size(count.bytes)
+            val what = if (count.items == 1) "1 photo or video ($size) is" else
+                "${com.deepak.photovault.core.media.LibraryCounts.grouped(count.items)} photos and videos ($size) are"
+            "$what only on the drive, not on this phone. $keep"
+        }
+    }
+    Text(text, color = theme.onGlass, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
 }

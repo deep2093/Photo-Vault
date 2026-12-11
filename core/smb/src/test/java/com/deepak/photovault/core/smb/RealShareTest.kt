@@ -52,6 +52,24 @@ class RealShareTest {
     }
 
     @Test
+    fun aFolderMovesInOneStepAndNeverReplaces() = runBlocking {
+        // A1 (11 Dec 2026): "Delete backup" moves a person's folder to Deleted people and back this way.
+        SmbDriveFileSystem(profile, root).use { drive ->
+            drive.mkdirs("users/u1/albums/Camera")
+            drive.createNew("users/u1/albums/Camera/a.jpg", ByteArray(10) { 1 })
+            drive.mkdirs("deleted-people")
+            assertTrue(drive.renameFolder("users/u1", "deleted-people/1-u1"))
+            assertFalse(drive.exists("users/u1"))
+            assertArrayEquals(ByteArray(10) { 1 }, drive.read("deleted-people/1-u1/albums/Camera/a.jpg"))
+            drive.mkdirs("users/u2")
+            assertFalse(drive.renameFolder("users/u2", "deleted-people/1-u1"))
+            assertTrue(drive.exists("users/u2"))
+            assertTrue(drive.renameFolder("deleted-people/1-u1", "users/u1"))
+            assertArrayEquals(ByteArray(10) { 1 }, drive.read("users/u1/albums/Camera/a.jpg"))
+        }
+    }
+
+    @Test
     fun foldersSizesAndSpace() = runBlocking {
         SmbDriveFileSystem(profile, root).use { drive ->
             drive.mkdirs("users/u1/originals/2026/10")

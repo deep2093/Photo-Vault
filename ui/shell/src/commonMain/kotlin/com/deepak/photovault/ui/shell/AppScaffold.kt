@@ -1080,7 +1080,7 @@ private fun OverlayPage(
                         Overlay.DriveRecentlyDeleted -> RecentlyDeletedScreen(state, gallery, actions, driveOnly = true)
                         Overlay.Search -> SearchScreen(state, gallery, actions)
                         Overlay.DriveSetup -> DriveSetupScreen(state, drive)
-                        is Overlay.Member -> MemberScreen(overlay.userId, state, drive, actions)
+                        is Overlay.Member -> MemberScreen(overlay.userId, state, drive, actions, onlyOnDrive = { drive.backupRecords?.let(gallery::onlyOnDrive) })
                         Overlay.Backup -> BackupScreen(drive, backup, gallery, actions, state, onBack = { state.back() })
                         Overlay.PrivacyChoice -> PrivacyChoiceScreen(state, drive, backup)
                         Overlay.PrivateSetup -> PrivateSetupScreen(state, drive, backup)

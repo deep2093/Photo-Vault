@@ -100,19 +100,14 @@ class Change(val kind: ChangeKind, val title: String, val body: String)
  * never carry old entries forward.
  */
 object WhatsNew {
-    const val ID = "2026-11-21-8"
+    const val ID = "2026-12-11-1"
     const val TITLE = "What's new"
     val items: List<Change> = listOf(
-        Change(ChangeKind.FIXED, "Opening a photo", "The quick flicker as a photo opened is gone: the photo stays fully shown the whole way in."),
-        Change(ChangeKind.FIXED, "The open photo's toolbar keeps its colour", "It no longer turns lighter or darker for a moment when you zoom or bring the buttons back."),
-        Change(ChangeKind.CHANGED, "Edit on the photo's toolbar", "An open photo has favourite, Edit, share, Family, bin and More, in that order, like Samsung Gallery and the iPhone."),
-        Change(ChangeKind.CHANGED, "Delete is red", "Delete, Move to bin and every bin button are red in every theme, so they never look like an ordinary choice."),
-        Change(ChangeKind.NEW, "Card slide", "A page now slides in as a card while the one under it shrinks back, like a stack of cards. Settings > About > Extra animations turns it off."),
-        Change(ChangeKind.CHANGED, "More room at the top of Photos", "Years, Months and All slide away while you scroll down and the date takes their place; scroll up and they come back."),
-        Change(ChangeKind.FIXED, "Drive deletes and restores show at once", "A photo deleted from the drive is in Recently deleted straight away, and one you restore is back in your backups straight away. Pull to refresh is much quicker."),
-        Change(ChangeKind.CHANGED, "Places is glass", "The bar at the top and the sheet of photos over the map are glass, by day and at night, with the map showing softly through."),
-        Change(ChangeKind.CHANGED, "Swiping between sections is off", "Change sections with the bar at the bottom, as in Samsung Gallery and Google Photos. Settings > Appearance > Swipe between sections turns it back on."),
-        Change(ChangeKind.CHANGED, "A clearer Memories button", "Memories has a slideshow picture instead of the clock."),
+        Change(ChangeKind.NEW, "Deleted people", "A backup deleted when someone leaves, is removed or closes the family now waits 30 days in Storage > Deleted people. The owner can bring it back, or delete it for good at once."),
+        Change(ChangeKind.CHANGED, "What is only on the drive is said first", "Before you delete your backup when you leave or close the family, Pixallery says how many photos and videos are only on the drive, not on this phone. Removing someone keeps their backup unless you choose otherwise."),
+        Change(ChangeKind.CHANGED, "Deleting in Storage can be undone", "Backups you delete in Storage go to Recently deleted on the drive for 30 days, like the ones you delete in Photos."),
+        Change(ChangeKind.FIXED, "Problems while deleting are said", "If something can't be deleted or moved on the drive, Pixallery says so instead of saying it worked, and nothing is lost."),
+        Change(ChangeKind.FIXED, "Safer deleting", "A damaged family file or Recently deleted note on the drive can no longer make Pixallery delete or move the wrong photos."),
     )
 }
 

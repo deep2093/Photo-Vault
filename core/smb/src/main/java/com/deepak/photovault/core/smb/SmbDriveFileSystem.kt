@@ -95,6 +95,9 @@ class SmbDriveFileSystem(private val profile: SmbProfile, root: String) : DriveF
 
     override suspend fun rename(from: String, to: String): Boolean = call { c -> c.renameNoReplace(full(from), full(to)) }
 
+    /** Not retried by itself: a retry after a reply that was lost would find the folder already moved and fail. */
+    override suspend fun renameFolder(from: String, to: String): Boolean = once { c -> c.renameFolderNoReplace(full(from), full(to)) }
+
     /** Like [call] but without the automatic retry (for streams, which can't be replayed). Reconnects first if needed. */
     private suspend fun <T> once(block: (SmbConnection) -> T): T = lock.withLock {
         withContext(Dispatchers.IO) {

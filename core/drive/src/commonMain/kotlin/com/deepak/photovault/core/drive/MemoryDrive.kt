@@ -123,6 +123,28 @@ class MemoryDrive(
         true
     }
 
+    override suspend fun renameFolder(from: String, to: String): Boolean = lock.withLock {
+        online()
+        val f = DrivePaths.check(from)
+        val t = DrivePaths.check(to)
+        if (f.isEmpty() || f !in folders) throw DriveNotFound(from)
+        require(t.isNotEmpty() && t != f && !t.startsWith("$f/")) { "A folder can't move into itself" }
+        require(DrivePaths.parent(t) in folders) { "Folder missing" }
+        if (t in files || t in folders) return@withLock false
+        val inside = folders.filter { it == f || it.startsWith("$f/") }
+        folders.removeAll(inside.toSet())
+        inside.forEach { folders.add(t + it.removePrefix(f)) }
+        files.keys.filter { it.startsWith("$f/") }.forEach { k -> files[t + k.removePrefix(f)] = files.remove(k)!! }
+        true
+    }
+
+    override suspend fun deleteEmptyFolder(path: String) = lock.withLock {
+        online()
+        val p = DrivePaths.check(path)
+        if (p.isNotEmpty() && files.keys.none { it.startsWith("$p/") } && folders.none { it.startsWith("$p/") }) folders.remove(p)
+        Unit
+    }
+
     /** Test helper: every file path, sorted. */
     suspend fun allFiles(): List<String> = lock.withLock { files.keys.sorted() }
 

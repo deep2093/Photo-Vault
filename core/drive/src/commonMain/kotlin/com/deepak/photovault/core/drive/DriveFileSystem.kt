@@ -50,6 +50,14 @@ interface DriveFileSystem {
      */
     suspend fun rename(from: String, to: String): Boolean
 
+    /**
+     * Moves a folder and everything in it in one step, never replacing: returns false when [to] already exists. Throws
+     * [DriveNotFound] when [from] is not a folder. A1 (11 Dec 2026): "Delete backup" moves a person's folder to Deleted
+     * people this way, so it is never left half moved. A drive that can't move folders says so rather than copying.
+     */
+    suspend fun renameFolder(from: String, to: String): Boolean =
+        throw UnsupportedOperationException("This drive can't move folders")
+
     /** Total size of all files under [path], 0 when it does not exist. */
     suspend fun folderSize(path: String): Long
 

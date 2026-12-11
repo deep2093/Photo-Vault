@@ -487,7 +487,10 @@ class HouseholdStore(
     private fun decode(bytes: ByteArray): Household {
         val h = json.decodeFromString(Household.serializer(), bytes.decodeToString())
         require(h.formatVersion <= Household.FORMAT_VERSION) { "Made by a newer PhotoVault" }
-        return h
+        // A1 (11 Dec 2026, audit VER-002): an entry whose ID isn't one safe folder name (a damaged or hand-edited family
+        // file) is never used. A family whose owner's ID isn't safe is damaged: the version before it is used instead.
+        require(isMemberId(h.ownerUserId)) { "Damaged family file" }
+        return if (h.members.all { isMemberId(it.userId) }) h else h.copy(members = h.members.filter { isMemberId(it.userId) })
     }
 
     companion object {
@@ -502,7 +505,22 @@ class HouseholdStore(
         private const val MAX_ATTEMPTS = 8
         private const val KEEP_VERSIONS = 20
 
-        fun userFolder(userId: String) = "users/$userId"
+        /**
+         * A person's own folder. A1 (11 Dec 2026, audit VER-002): the ID must be one safe folder name, or a blank one
+         * would make "users/" everyone's folder.
+         */
+        fun userFolder(userId: String): String {
+            require(isMemberId(userId)) { "Invalid member ID" }
+            return "users/$userId"
+        }
+
+        /**
+         * Whether [id] can be a member ID: one folder name of lower-case letters, digits and dashes, at most 64 long.
+         * Every ID the app has made fits: the random ones (before 25 Oct) and the ones made from a name since.
+         */
+        fun isMemberId(id: String): Boolean = MEMBER_ID.matches(id)
+
+        private val MEMBER_ID = Regex("[a-z0-9][a-z0-9-]{0,63}")
 
         fun versionPath(revision: Int) = "$HOUSEHOLD_DIR/v${revision.toString().padStart(6, '0')}.json"
 

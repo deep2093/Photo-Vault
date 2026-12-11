@@ -467,6 +467,13 @@ class GalleryState(
         applyVisible()
     }
 
+    /**
+     * Of [records] (this person's backup on the family drive), how much is only on the drive and not on this phone.
+     * A1 (11 Dec 2026, audit UX-201): said before the whole backup is deleted.
+     */
+    fun onlyOnDrive(records: List<BackupRecord>): DriveOnlyCount =
+        DriveTimeline.driveOnly(records, everything).let { items -> DriveOnlyCount(items.size, items.sumOf { it.sizeBytes }) }
+
     /** The drive was read (or a backup finished): show what it holds that the phone doesn't. */
     fun setDriveRecords(records: List<BackupRecord>) {
         driveRecords = records
@@ -619,3 +626,6 @@ class GalleryState(
         const val VIDEOS_CARD = "@videos"
     }
 }
+
+/** How many photos and videos, and how many bytes, are only on the drive (A1, 11 Dec 2026). */
+data class DriveOnlyCount(val items: Int, val bytes: Long)

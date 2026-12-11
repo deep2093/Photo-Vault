@@ -371,6 +371,44 @@ class HouseholdStoreTest {
         assertEquals(MemberRole.CAN_ADD, h.member("s")!!.role)
         assertTrue(h.canAddToAlbum("s"))
     }
+
+    // ---- A1 (11 Dec 2026, audit VER-002): a member ID is always one safe folder name ----
+
+    @Test
+    fun aMemberIdIsOneSafeFolderName() {
+        assertEquals("users/asha-1a2b3c4d", HouseholdStore.userFolder("asha-1a2b3c4d"))
+        // Both kinds of ID the app has made: a random one (before 25 Oct) and a name with a short random ending.
+        val old = HouseholdStore.newId()
+        assertEquals("users/$old", HouseholdStore.userFolder(old))
+        val named = HouseholdStore.memberId("Zoë & Sam!")
+        assertEquals("users/$named", HouseholdStore.userFolder(named))
+        for (bad in listOf("", ".", "..", "../system", "a/b", "a\\b", "Asha", "-asha", " asha", "a".repeat(65))) {
+            assertFailsWith<IllegalArgumentException>("'$bad'") { HouseholdStore.userFolder(bad) }
+        }
+    }
+
+    @Test
+    fun aFamilyFileEntryWithAnUnsafeIdIsNeverUsed() = runTest {
+        val h = ownerSetUp()
+        // A damaged or hand-edited family file. A blank ID would make "users/" everyone's folder.
+        val bad = h.copy(
+            revision = h.revision + 1,
+            members = h.members + Member(userId = "", name = "Blank", joinedAtMillis = 1) +
+                Member(userId = "../system", name = "Escape", joinedAtMillis = 1),
+        )
+        assertTrue(drive.createNew(HouseholdStore.versionPath(bad.revision), HouseholdStore.json.encodeToString(Household.serializer(), bad).encodeToByteArray()))
+        val loaded = store().load()!!
+        assertEquals(bad.revision, loaded.revision)
+        assertEquals(listOf(h.ownerUserId), loaded.members.map { it.userId })
+    }
+
+    @Test
+    fun aFamilyFileWhoseOwnerIdIsUnsafeIsDamagedAndTheOneBeforeIsUsed() = runTest {
+        val h = ownerSetUp()
+        val bad = h.copy(revision = h.revision + 1, ownerUserId = "")
+        assertTrue(drive.createNew(HouseholdStore.versionPath(bad.revision), HouseholdStore.json.encodeToString(Household.serializer(), bad).encodeToByteArray()))
+        assertEquals(h.revision, store().load()!!.revision)
+    }
 }
 
 class PinTest {

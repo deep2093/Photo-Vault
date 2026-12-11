@@ -8,6 +8,7 @@ import com.deepak.photovault.core.backup.BackupCatalog
 import com.deepak.photovault.core.backup.BackupCoordinator
 import com.deepak.photovault.core.backup.BackupSchedule
 import com.deepak.photovault.core.backup.PublishedSchedule
+import com.deepak.photovault.core.household.DeletedPeople
 import com.deepak.photovault.core.household.FeedbackBox
 import com.deepak.photovault.core.household.FeedbackEntry
 import com.deepak.photovault.core.household.FeedbackKind
@@ -753,8 +754,10 @@ class DriveState(private val platform: DrivePlatform) {
     }
 
     /**
-     * The person leaves the family from this phone. [deleteBackup] (10 Nov): their backup is deleted from the drive
-     * too (every file in their own folder, nobody else's); otherwise it stays and the owner can still see it.
+     * The person leaves the family from this phone. [deleteBackup] (10 Nov): their backup goes from their folder too;
+     * otherwise it stays and the owner can still see it. A1 (11 Dec 2026): it moves to Deleted people, where the owner
+     * can bring it back for 30 days. They have left either way (backups stop at once); a backup that couldn't move is
+     * said, never passed over.
      */
     suspend fun leaveFamily(deleteBackup: Boolean = false): String? = guarded {
         val me = joined?.me ?: return@guarded
@@ -763,53 +766,95 @@ class DriveState(private val platform: DrivePlatform) {
         val s = ensureStore() ?: return@guarded
         s.leave(platform.deviceId)
         platform.rememberUserId(null)
-        if (deleteBackup) deleteFilesUnder(com.deepak.photovault.core.household.HouseholdStore.userFolder(me.userId))
+        val notMoved = if (deleteBackup) moveToDeletedPeople(me.userId, me.name) else null
         forgetBackupList(me.userId)
         refreshLocked()
+        if (notMoved != null) {
+            throw NotAllowed("You have left the family, but your backup couldn't be moved to Deleted people, so it is still on the drive. $notMoved")
+        }
     }
 
     /**
      * The owner, alone in the family, closes it (10 Nov): the family's own files on the drive go, so the drive is free
      * for a new family; with [deleteBackup] the owner's backup goes too. Not possible while anyone else is in it.
+     * A1 (11 Dec 2026): the backup moves to Deleted people first, and if it can't, nothing is deleted at all. Family
+     * files that couldn't be deleted are said, so it can be tried again.
      */
     suspend fun deleteFamily(deleteBackup: Boolean): String? = guarded {
         val j = joined ?: return@guarded
         if (!j.isOwner) throw NotAllowed("Only the owner can do this")
         if (j.household.members.size > 1) throw NotAllowed("Remove everyone else first")
         if (!ownerUnlocked) throw NotAllowed("Enter the owner PIN first")
-        ensureStore() ?: return@guarded
-        if (deleteBackup) deleteFilesUnder(com.deepak.photovault.core.household.HouseholdStore.userFolder(j.me.userId))
+        val s = ensureStore() ?: return@guarded
+        val fs = drive ?: return@guarded
+        if (deleteBackup) DeletedPeople(fs).move(j.me.userId, j.me.name, platform.now())
         // The family itself last, so a stop half way still leaves a family that works.
-        deleteFilesUnder("system")
+        val failed = deleteFilesUnder("system")
+        // A1: while the family is still there, nothing is forgotten here, so Delete family can simply be tried again.
+        if (failed > 0 && stillThere(s)) {
+            refreshLocked()
+            throw NotAllowed("${countOf(failed, "of the family's files")} couldn't be deleted from the drive, so the family is still there. Try again.")
+        }
         platform.rememberUserId(null)
         platform.rememberHousehold(null)
         forgetBackupList(j.me.userId)
         lockOwner()
         store = null
         refreshLocked()
+        if (failed > 0) {
+            throw NotAllowed("The family is closed, but ${countOf(failed, "of its files")} couldn't be deleted. They are still in the drive's Pixallery folder, under system.")
+        }
+    }
+
+    /** Whether the family can still be read from the drive; when that can't be told, it is taken to be there. */
+    private suspend fun stillThere(s: HouseholdStore): Boolean = try {
+        s.load() != null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        true
     }
 
     /** Files deleted so far by [deleteFilesUnder], shown while it works; null when nothing is being deleted. */
     var deletingFiles by mutableStateOf<Int?>(null)
         private set
 
-    /** Deletes every file in [folder] and the folders inside it (folders themselves stay, empty). */
-    private suspend fun deleteFilesUnder(folder: String) {
-        val fs = drive ?: return
-        require(folder == "system" || folder.startsWith("users/")) { "Not a Pixallery folder" }
-        if (!fs.exists(folder)) return
+    /**
+     * Deletes every file in [folder] and then the emptied folders. Returns how many files couldn't be deleted. A1 (11 Dec
+     * 2026, audit VER-002): only the family's own folder is ever deleted this way; a person's backup goes to Deleted
+     * people instead, and a folder that couldn't be read counts as not deleted.
+     */
+    private suspend fun deleteFilesUnder(folder: String): Int {
+        val fs = drive ?: return 0
+        require(folder == "system") { "Not a Pixallery folder" }
+        if (!fs.exists(folder)) return 0
         deletingFiles = 0
+        var failed = 0
         val folders = mutableListOf(folder)
         try {
             val todo = ArrayDeque(listOf(folder))
             while (todo.isNotEmpty()) {
                 val dir = todo.removeFirst()
-                for (entry in runCatching { fs.list(dir) }.getOrDefault(emptyList())) {
+                val entries = try {
+                    fs.list(dir)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failed++
+                    continue
+                }
+                for (entry in entries) {
                     if (entry.name == "." || entry.name == ".." || '/' in entry.name || '\\' in entry.name) continue
                     val path = DrivePaths.join(dir, entry.name)
                     if (entry.isFolder) { todo.addLast(path); folders += path } else {
-                        runCatching { fs.delete(path) }
-                        deletingFiles = (deletingFiles ?: 0) + 1
+                        try {
+                            fs.delete(path)
+                            deletingFiles = (deletingFiles ?: 0) + 1
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            failed++
+                        }
                     }
                 }
             }
@@ -818,7 +863,23 @@ class DriveState(private val platform: DrivePlatform) {
         } finally {
             deletingFiles = null
         }
+        return failed
     }
+
+    /**
+     * Moves a person's backup to Deleted people (A1, 11 Dec 2026). Returns why it couldn't, in plain words, or null when
+     * it moved or there was none.
+     */
+    private suspend fun moveToDeletedPeople(userId: String, name: String): String? = try {
+        DeletedPeople(drive ?: throw IllegalStateException("No drive")).move(userId, name, platform.now())
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        platform.describe(e)
+    }
+
+    private fun countOf(n: Int, what: String) = if (n == 1) "1 $what" else "$n $what"
 
     private fun forgetBackupList(userId: String) {
         backupRecords = null
@@ -830,10 +891,92 @@ class DriveState(private val platform: DrivePlatform) {
      * they look; the spare copies of anyone's Private key left for them to help with are deleted; their additions
      * leave the Family Album. With [deleteBackup] their whole backup on the drive is deleted too.
      */
-    suspend fun removeMember(userId: String, deleteBackup: Boolean = false) = ownerAction { s ->
-        s.removeMember(auth(), userId)
-        runCatching { s.dropHelperKeysFor(userId) }
-        if (deleteBackup) deleteFilesUnder(com.deepak.photovault.core.household.HouseholdStore.userFolder(userId))
+    suspend fun removeMember(userId: String, deleteBackup: Boolean = false): String? {
+        var notMoved: String? = null
+        val error = ownerAction { s ->
+            // A1 (11 Dec 2026, audit VER-002): their folder's name is checked before anything changes.
+            if (deleteBackup) HouseholdStore.userFolder(userId)
+            val name = joined?.household?.member(userId)?.name.orEmpty()
+            s.removeMember(auth(), userId)
+            runCatching { s.dropHelperKeysFor(userId) }
+            // A1: their backup moves to Deleted people, where it can come back for 30 days.
+            if (deleteBackup) notMoved = moveToDeletedPeople(userId, name)
+        }
+        return error ?: notMoved?.let { "They were removed, but their backup couldn't be moved to Deleted people, so it is still on the drive. $it" }
+    }
+
+    // ---- Deleted people (A1, 11 Dec 2026, audit UX-201) ----
+
+    /**
+     * Backups moved to Deleted people that can still come back, newest first, each with its size once counted. Only the
+     * owner's phone reads it; null until read.
+     */
+    var deletedPeople by mutableStateOf<List<DeletedPeople.Entry>?>(null)
+        private set
+
+    /**
+     * Reads Deleted people and deletes for good what has been there 30 days. Only on the owner's phone, without the PIN
+     * (it only finishes what was chosen 30 days ago). Never throws: it runs in the background.
+     */
+    suspend fun loadDeletedPeople() {
+        if (!isOwner) {
+            deletedPeople = null
+            return
+        }
+        try {
+            // Under the same lock as bringing one back and deleting one now, so this phone never does two at once
+            // (never call this from inside guarded: the lock is not re-entrant).
+            val (fs, left) = lock.withLock {
+                val fs = ensureStore()?.let { drive } ?: return
+                fs to DeletedPeople(fs).purgeExpired(platform.now())
+            }
+            deletedPeople = left.map { e -> e.copy(bytes = deletedPeople?.firstOrNull { it.sameAs(e) }?.bytes) }
+            // Sizes walk the drive, so they are counted afterwards, holding nothing up.
+            val sizes = left.associate { e -> e.folder to sizeOf(fs, e.folder) }
+            deletedPeople = deletedPeople?.map { e -> sizes[e.folder]?.let { e.copy(bytes = it) } ?: e }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Puts a deleted backup back where it was (the owner, with the PIN). Returns an error, or null. */
+    suspend fun restoreDeletedPerson(entry: DeletedPeople.Entry): String? = ownerAction { _ ->
+        DeletedPeople(drive ?: throw IllegalStateException("No drive")).restore(entry, platform.now())
+        deletedPeople = deletedPeople?.filterNot { it.sameAs(entry) }
+    }
+
+    /**
+     * Deletes a deleted backup for good now (the owner, with the PIN; Storage has them type DELETE first). Files that
+     * couldn't be deleted are said, and what is left stays in the list to delete again. Returns an error, or null.
+     */
+    suspend fun deleteDeletedPersonNow(entry: DeletedPeople.Entry): String? {
+        var failed = 0
+        val error = ownerAction { _ ->
+            val fs = drive ?: throw IllegalStateException("No drive")
+            val people = DeletedPeople(fs)
+            deletingFiles = 0
+            try {
+                failed = people.purge(entry) { deletingFiles = it }
+            } finally {
+                deletingFiles = null
+            }
+            // The others keep the sizes already counted; the one just deleted from is counted again.
+            deletedPeople = people.list().map { e ->
+                e.copy(bytes = if (e.sameAs(entry)) sizeOf(fs, e.folder) else deletedPeople?.firstOrNull { it.sameAs(e) }?.bytes)
+            }
+        }
+        return error ?: if (failed > 0) "Not all of it could be deleted. What is left stays in Deleted people, so try again." else null
+    }
+
+    private fun DeletedPeople.Entry.sameAs(other: DeletedPeople.Entry) = userId == other.userId && deletedAtMillis == other.deletedAtMillis
+
+    private suspend fun sizeOf(fs: DriveFileSystem, folder: String): Long? = try {
+        fs.folderSize(folder)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
     }
 
     /** View only or Can add, for the Family Album (Family roles, 16 Nov). */
@@ -1238,22 +1381,6 @@ class DriveState(private val platform: DrivePlatform) {
             val gone = items.map { it.trashPath }.toSet()
             driveTrash = driveTrash?.filterNot { it.trashPath in gone }
             trashVersion++
-        }
-    }
-
-    /**
-     * Deletes the person's own backups at [paths] from the drive (23 Oct, after a warning). The phone is not
-     * touched. Returns an error, or null.
-     */
-    suspend fun deleteBackups(paths: Set<String>): String? {
-        val me = joined?.me ?: return "Join your family drive first."
-        val records = (backupRecords ?: myBackupRecords() ?: return "Couldn't read the drive.").filter { it.drivePath in paths }
-        if (!mayDelete(records)) return VIEW_ONLY_NOTE
-        return guarded {
-            val fs = ensureStore()?.let { drive } ?: throw IllegalStateException("No drive")
-            catalogFor(fs, me.userId).remove(records, platform.deviceId, platform.now())
-            backupRecords = backupRecords?.filterNot { it.drivePath in paths }
-            recordsVersion++
         }
     }
 

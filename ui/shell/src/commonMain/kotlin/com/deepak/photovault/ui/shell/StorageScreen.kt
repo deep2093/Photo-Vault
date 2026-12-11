@@ -264,13 +264,22 @@ internal fun StorageContent(
                     else -> Breakdown(files, zone, openSlice(true), albumsTitle = "Backed-up albums")
                 }
                 if (joined != null) {
-                    // 18 Nov: a full-width row like Free up space, so it lines up with the cards above it.
-                    val binned = gallery.trashed.count { it.item.isDriveOnly }
+                    // 18 Nov: a full-width row like Free up space, so it lines up with the cards above it. A1 (11 Dec
+                    // 2026, audit UX-203): with the space it takes, now that deleting here goes there too.
+                    val binned = gallery.trashed.filter { it.item.isDriveOnly }
+                    val binnedSize = DetailsFormat.size(binned.sumOf { it.item.sizeBytes })
+                    val binnedNote = when (binned.size) {
+                        0 -> "Empty"
+                        1 -> "1 item · $binnedSize"
+                        else -> "${LibraryCounts.grouped(binned.size)} items · $binnedSize"
+                    }
                     GlassCard(Modifier.fillMaxWidth()) {
-                        ToolRow(Icons.Rounded.Delete, "Recently deleted on the drive", if (binned == 0) "Empty" else if (binned == 1) "1 item" else "${LibraryCounts.grouped(binned)} items") {
+                        ToolRow(Icons.Rounded.Delete, "Recently deleted on the drive", binnedNote) {
                             state.open(Overlay.DriveRecentlyDeleted)
                         }
                     }
+                    // A1 (audit UX-201): backups deleted when someone left or was removed, for 30 days (the owner only).
+                    DeletedPeopleCard(drive)
                 }
             }
         }

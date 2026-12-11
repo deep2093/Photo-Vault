@@ -332,9 +332,16 @@ fun StorageFilesScreen(
     if (confirmDelete) {
         val bytes = chosen.sumOf { it.bytes }
         val where = if (page.google) "Google Drive" else "the family drive"
+        // A1 (11 Dec 2026, audit UX-203): on the family drive they go to Recently deleted for 30 days, as in Photos.
+        val gone = if (page.google) {
+            "These backups (${DetailsFormat.size(bytes)}) are removed from $where for good."
+        } else {
+            "These backups (${DetailsFormat.size(bytes)}) move to Recently deleted on the drive, where they are deleted for good " +
+                "after 30 days. To free the space sooner, open Recently deleted on the drive, select all and delete them for good."
+        }
         ConfirmDialog(
             title = "Delete ${LibraryCounts.grouped(chosen.size)} from ${if (page.google) "Google Drive" else "the drive"}?",
-            body = "These backups (${DetailsFormat.size(bytes)}) are removed from $where for good. Nothing on this phone is deleted. " +
+            body = "$gone Nothing on this phone is deleted. " +
                 "Any that are still on this phone will be backed up again next time, unless you delete them from the phone too.",
             confirm = "Delete",
             onDismiss = { confirmDelete = false },
@@ -367,12 +374,12 @@ fun StorageFilesScreen(
                     }
                     return@launch
                 }
-                val error = drive.deleteBackups(paths)
+                val error = drive.trashBackups(paths)
                 if (error == null) {
                     flight.launch(flying, bin.bounds)
                     runCatching { backup.forgetBackedUp(keys) }
                     state.filesSelected = emptySet()
-                    message = "Deleted ${LibraryCounts.grouped(paths.size)} from the drive."
+                    message = "Moved ${LibraryCounts.grouped(paths.size)} to Recently deleted on the drive."
                     drive.refreshUsage(force = true)
                 } else {
                     message = error

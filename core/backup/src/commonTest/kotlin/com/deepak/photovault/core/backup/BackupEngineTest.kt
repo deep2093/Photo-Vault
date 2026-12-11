@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.TimeZone
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -195,6 +196,38 @@ class BackupEngineTest {
         val beforeNew = counting.reads
         assertEquals(BackupCatalog(drive, USER).records().toSet(), catalog.records().toSet())
         assertEquals(beforeNew + 1, counting.reads)
+    }
+
+    @Test
+    fun aTrashNoteThatPointsOutsideTheTrashIsNeverListedOrActedOn() = runTest {
+        run(engine(), listOf(photo(1, "IMG_1.jpg"), photo(2, "IMG_2.jpg")))
+        val catalog = BackupCatalog(drive, USER)
+        val (first, second) = catalog.records().sortedBy { it.originalName }
+        catalog.trash(listOf(first), PHONE, clock)
+        val good = catalog.trashed().single()
+        val note = "users/$USER/trash/" + drive.list("users/$USER/trash").single { !it.isFolder }.name
+        // A1 (11 Dec 2026, audit DATA-007): a note edited on the drive whose "file in the trash" is another backup,
+        // somewhere else, or whose photo belongs to someone else. It is never shown, put back or deleted for good.
+        val forgeries = listOf(
+            good.copy(trashPath = second.drivePath),
+            good.copy(trashPath = "users/$USER/trash/files/../../albums/x.jpg"),
+            good.copy(trashPath = "users/other-user/trash/files/${good.trashPath.substringAfterLast('/')}"),
+            good.copy(trashPath = "users/$USER/trash/files/sub/x.jpg"),
+            good.copy(record = good.record.copy(drivePath = "users/other-user/albums/Camera/2026/10/IMG_1.jpg")),
+            // Paths that only look like this person's own (review, 11 Dec): they must be written exactly.
+            good.copy(record = good.record.copy(drivePath = "users/$USER/albums//IMG_1.jpg")),
+            good.copy(record = good.record.copy(drivePath = "users/$USER/albums\\Camera\\IMG_1.jpg")),
+        )
+        for (forged in forgeries) {
+            drive.delete(note)
+            assertTrue(drive.createNew(note, BackupEngine.json.encodeToString(TrashedBackup.serializer(), forged).encodeToByteArray()))
+            val fresh = BackupCatalog(drive, USER)
+            assertTrue(fresh.trashed().isEmpty(), forged.toString())
+            assertFailsWith<IllegalArgumentException>(forged.toString()) { fresh.deleteForever(listOf(forged)) }
+            assertFailsWith<IllegalArgumentException>(forged.toString()) { fresh.restore(listOf(forged), PHONE, clock) }
+        }
+        assertTrue(drive.exists(second.drivePath))
+        assertTrue(drive.exists(good.trashPath))
     }
 
     @Test
