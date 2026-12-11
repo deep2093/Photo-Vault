@@ -66,6 +66,14 @@ class SmbDriveFileSystem(private val profile: SmbProfile, root: String) : DriveF
 
     override suspend fun mkdirs(path: String) = call { c -> c.mkdirs(full(path)) }
 
+    override suspend fun mkdir(path: String) = call { c ->
+        try {
+            c.mkdir(full(path))
+        } catch (e: SMBApiException) {
+            if (e.notFound()) throw DriveNotFound(path) else throw e
+        }
+    }
+
     override suspend fun read(path: String): ByteArray = call { c ->
         try {
             c.readBytes(full(path))

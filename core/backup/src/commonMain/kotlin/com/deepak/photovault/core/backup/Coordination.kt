@@ -202,9 +202,10 @@ class BackupCoordinator(
     suspend fun activeUsers(userIds: List<String>): Set<String> =
         leases(userIds).filter { now() - it.heartbeatAtMillis < STALE_MS }.map { it.userId }.toSet()
 
+    /** Throws when this person's folder is gone: the Backup page calls this, maybe before the phone knows they were removed. */
     suspend fun publish(schedule: BackupSchedule, userName: String, zoneId: String) {
         val folder = DrivePaths.join(HouseholdStore.userFolder(userId), SCHEDULES)
-        drive.mkdirs(folder)
+        drive.mkdir(folder)
         val path = DrivePaths.join(folder, "$deviceId.json")
         val bytes = BackupEngine.json.encodeToString(
             PublishedSchedule.serializer(),

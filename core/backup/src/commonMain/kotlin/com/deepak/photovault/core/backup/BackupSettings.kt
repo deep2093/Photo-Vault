@@ -204,10 +204,14 @@ object BackupSelection {
     fun includesFolder(settings: BackupSettings, albumId: String, albumName: String): Boolean =
         settings.folders?.contains(albumId) ?: isCamera(albumName)
 
+    /**
+     * The photos on this phone that these settings back up. One that is only on the drive has nothing to send (11 Dec 2026:
+     * the Backup page counted those from a person's other phone as waiting).
+     */
     fun eligible(items: List<MediaItem>, settings: BackupSettings, onMobileData: Boolean = false): List<MediaItem> =
         items.filter { item ->
             val typeOn = if (item.isVideo) settings.videos && (!onMobileData || settings.videosOnMobile) else settings.photos
-            typeOn && includesFolder(settings, item.albumId, item.albumName)
+            typeOn && !item.isDriveOnly && includesFolder(settings, item.albumId, item.albumName)
         }
 
     /**

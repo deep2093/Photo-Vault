@@ -102,10 +102,11 @@ below, the default space and the owner PIN. Settings → Family shows them; othe
   lists of what was backed up go last and the note goes at the very end. It never goes into a link (seen on Windows
   drives; Samba shows a link as an ordinary folder): a backup with one stays listed until the link is taken away from a
   computer.
-- A phone that was backing up when its person was removed can write a last list to `users/<user-id>` after the move. Bring
-  back sets that aside, brings the backup back, then puts the two together, never over anything. It does this only for
-  someone who is no longer in the family. What can't be put together stays in `deleted-people/` without a note, so it is
-  never deleted by itself.
+- A phone that is backing up when its person's folder moves stops (docs/BACKUP_PROTOCOL.md). One with a version from
+  before 11 Dec 2026, or one that starts a backup in the moment between the move and the person leaving the family, can
+  still write to `users/<user-id>` afterwards. Bring back sets that aside, brings the backup back, then puts the two
+  together, never over anything. It does this only for someone who is no longer in the family. What can't be put
+  together stays in `deleted-people/` without a note, so it is never deleted by itself.
 - Bringing a backup back doesn't connect it to the person again: someone who rejoins gets a new ID and a new folder.
 
 ## What this protects against, and what it doesn't

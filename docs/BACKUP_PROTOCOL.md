@@ -14,6 +14,7 @@ Code: `core/backup` (shared, tested with an in-memory drive and against a real S
    saved per phone). Videos only when the Videos switch is on (off by default, 24 Oct).
 2. **Skip what's done**: a photo is known by name + size + capture time. If this phone's index has it, skip.
    A new install or new phone first reads the person's manifests from the drive, so nothing is uploaded twice.
+   See "What counts as backed up" below.
 3. **Upload** to `users/<user-id>/.incoming/<device-id>-<random>.part` with create-new, working out the
    SHA-256 while streaming. The original file is read (with "photo locations" access, location included).
 4. **Verify**: read the temp file back from the drive, compare SHA-256 and byte count. Mismatch → delete our
@@ -27,6 +28,39 @@ Code: `core/backup` (shared, tested with an in-memory drive and against a real S
 
 A run cut off at any point leaves at most this phone's own temp files, which the next run deletes (other
 phones' temp files are left alone; they may be uploading).
+
+## What counts as backed up (11 Dec 2026, VER-001)
+
+The phone's index is only its memory of the backup. Two rules keep it true:
+
+- **Only the person's own folder counts.** Each entry names the folder it was saved in. Someone who left and came
+  back, or whose family was set up again, has a new, empty folder, so nothing counts until it is sent again.
+- **The drive's manifests decide.** Before each run the phone reads them all and forgets every entry they don't name,
+  so it is sent again: a photo deleted from the drive on another phone, one whose manifest was never written because
+  Android stopped the app, or everything after the drive was replaced. A file that is already there isn't stored
+  twice (step 5), except for a Private person, whose files have random names.
+
+Before forgetting anything it waits 15 seconds and looks again, in case the drive or the folder was only away for a
+moment. It forgets nothing when a manifest can't be opened that time (no connection, a private one without its key on
+this phone, or one that a newer version of the app wrote). A manifest that is broken for good counts as empty. The
+check never stops a backup. Google Drive is not checked yet: its folder listings can be cut short (CLOUD-001).
+
+The manifests are believed without looking for every picture, so one that somebody deleted from the drive with a
+computer still counts. Free up space doesn't rely on this: it reads each picture back from the drive first.
+
+Manifests never change, so the phone keeps a copy of each in its cache folder and only fetches new ones. Measured on an
+emulator with a 7 ms round trip to a Windows share: 10,000 photos (400 manifests) 12 s the first time, then 0.5 s;
+50,000 photos 49 s, then 1.5 s.
+
+The Backup page counts the photos on this phone: backed up, waiting, or skipped by the settings. Ones that are only on
+the drive are left out.
+
+## A folder that is moved away during a backup (11 Dec 2026)
+
+"Delete backup" moves a person's folder to Deleted people (docs/HOUSEHOLD_PROTOCOL.md), possibly while their phone is
+backing up or waiting for its turn. The whole run goes through `OwnFolder`, which never makes that folder again: it
+makes one folder at a time, which the drive refuses when the folder around it is gone. Once `.incoming` is gone the run
+stops, says so, and nothing in the old folder counts any more.
 
 ## Scheduling and conditions (decided 24 Oct)
 
@@ -51,6 +85,7 @@ phones' temp files are left alone; they may be uploading).
 | Person taps Stop | Ends straight away (an unfinished upload is deleted); nothing retried; verified files stay backed up |
 | Wi-Fi drops, router restarts, drive unplugged | Run ends with "Couldn't reach the drive"; what was verified stays; next run continues |
 | Read-back mismatch | Temp deleted, not recorded, tried again next run |
+| The person's folder is moved or deleted mid-run | Run ends with "Your folder on the drive was moved or deleted"; the folder isn't made again |
 | Space limit reached | Stops with "Your space on the drive is full" |
 | Drive nearly full (less than 1 GB would be left) | Stops with "The drive itself is full" |
 | Password changed on the router | "The drive refused the password" |
@@ -107,4 +142,5 @@ Settings > Storage > Drive lets a person delete **their own** backups, after a w
 `removed: [paths]` is written (create-new, like every manifest), then the files are deleted. The catalog reads
 all manifests in time order (names start with the time), so a deletion hides only what was saved before it.
 The phone's backup index forgets those photos, so any copy still on the phone is backed up again next time
-(the warning says so). Paths outside `users/<own id>/` are refused. Nothing on the phone is touched.
+(the warning says so). The person's other phones notice at their own next backup. Paths outside `users/<own id>/`
+are refused. Nothing on the phone is touched.

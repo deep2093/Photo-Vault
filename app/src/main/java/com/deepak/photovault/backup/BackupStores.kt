@@ -5,6 +5,7 @@ import com.deepak.photovault.core.backup.BackupIndex
 import com.deepak.photovault.core.backup.BackupRecord
 import com.deepak.photovault.core.backup.BackupRun
 import com.deepak.photovault.core.backup.BackupSettings
+import com.deepak.photovault.core.backup.SavedLists
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,16 +55,49 @@ class BackupHistoryStore(context: Context) {
 }
 
 /**
- * What this phone knows is backed up: one JSON line per verified file, in the app's private storage. Only ever
- * appended to; if it is lost (app data cleared) the engine rebuilds it from the drive's manifests.
+ * This phone's copies of [userId]'s backup lists on the drive, so a backup only fetches the new ones. In the cache folder:
+ * Android may clear that at any time, and then they are fetched again.
  */
-class FileBackupIndex(context: Context, name: String = "index.jsonl") : BackupIndex {
-    /** One list per place backed up to: the family drive's is index.jsonl, each Google account has its own (13 Nov). */
-    private val file = File(context.applicationContext.filesDir, "backup/$name")
-    private val lock = Mutex()
-    private var cache: MutableSet<String>? = null
+class FileSavedLists internal constructor(private val root: File, private val userId: String) : SavedLists {
+    constructor(context: Context, userId: String) : this(File(context.applicationContext.cacheDir, "backup-lists"), userId)
 
-    override suspend fun keys(): Set<String> = lock.withLock { loaded().toSet() }
+    /** Copies of someone else's lists, from before this person joined, are no use any more. */
+    private val folder: File by lazy {
+        root.listFiles()?.forEach { if (it.name != userId) it.deleteRecursively() }
+        File(root, userId)
+    }
+
+    override suspend fun get(path: String, size: Long): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching { copyOf(path).takeIf { it.length() == size }?.readBytes() }.getOrNull()
+    }
+
+    override suspend fun put(path: String, bytes: ByteArray) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                folder.mkdirs()
+                copyOf(path).writeBytes(bytes)
+            }
+        }
+    }
+
+    private fun copyOf(path: String) = File(folder, path.replace('/', '_'))
+}
+
+/**
+ * What this phone knows is backed up: one JSON line per verified file, in the app's private storage. Before each
+ * backup the engine compares it with the drive's manifests (VER-001), and rebuilds it from them if it is lost (app
+ * data cleared).
+ */
+class FileBackupIndex internal constructor(private val file: File) : BackupIndex {
+    /** One list per place backed up to: the family drive's is index.jsonl, each Google account has its own (13 Nov). */
+    constructor(context: Context, name: String = "index.jsonl") : this(File(context.applicationContext.filesDir, "backup/$name"))
+
+    private val lock = Mutex()
+
+    /** Keys by the person whose folder they are in. Someone who left and came back has a new folder, so a new list. */
+    private var cache: MutableMap<String, MutableSet<String>>? = null
+
+    override suspend fun keys(userId: String): Set<String> = lock.withLock { loaded()[userId].orEmpty().toSet() }
 
     override suspend fun add(records: List<BackupRecord>) = lock.withLock {
         if (records.isEmpty()) return@withLock
@@ -71,7 +105,7 @@ class FileBackupIndex(context: Context, name: String = "index.jsonl") : BackupIn
             file.parentFile?.mkdirs()
             file.appendText(records.joinToString("") { backupJson.encodeToString(BackupRecord.serializer(), it) + "\n" })
         }
-        loaded().addAll(records.map { it.key })
+        records.forEach { loaded().count(it) }
     }
 
     override suspend fun remove(keys: Set<String>) = lock.withLock {
@@ -88,21 +122,24 @@ class FileBackupIndex(context: Context, name: String = "index.jsonl") : BackupIn
                 tmp.delete()
             }
         }
-        loaded().removeAll(keys)
+        loaded().values.forEach { it.removeAll(keys) }
     }
 
-    private suspend fun loaded(): MutableSet<String> {
+    private suspend fun loaded(): MutableMap<String, MutableSet<String>> {
         cache?.let { return it }
-        val keys = withContext(Dispatchers.IO) {
-            if (!file.exists()) {
-                mutableSetOf()
-            } else {
-                file.useLines { lines ->
-                    lines.mapNotNull { line -> runCatching { backupJson.decodeFromString(BackupRecord.serializer(), line).key }.getOrNull() }.toMutableSet()
+        val keys = HashMap<String, MutableSet<String>>()
+        withContext(Dispatchers.IO) {
+            if (file.exists()) {
+                file.forEachLine { line ->
+                    runCatching { backupJson.decodeFromString(BackupRecord.serializer(), line) }.getOrNull()?.let { keys.count(it) }
                 }
             }
         }
         cache = keys
         return keys
+    }
+
+    private fun MutableMap<String, MutableSet<String>>.count(record: BackupRecord) {
+        getOrPut(record.personId) { HashSet() } += record.key
     }
 }

@@ -16,6 +16,12 @@ interface DriveFileSystem {
     /** Creates [path] and any missing parents. Does nothing when it already exists. */
     suspend fun mkdirs(path: String)
 
+    /**
+     * Creates the one folder [path], or does nothing when it already exists. Throws [DriveNotFound] when the folder it goes
+     * in isn't there: for a folder that mustn't bring its parents back (VER-001, a person's folder that was moved away).
+     */
+    suspend fun mkdir(path: String): Unit = throw UnsupportedOperationException("This drive can't make a single folder")
+
     /** Reads a small file (settings, requests). Throws [DriveNotFound] when it does not exist. */
     suspend fun read(path: String): ByteArray
 

@@ -224,20 +224,24 @@ class SmbConnection(private val profile: SmbProfile) : Closeable {
 
     /** Creates [path] and missing parents. */
     fun mkdirs(path: String) {
-        val disk = share ?: throw IOException("Not connected")
         val parts = path.replace('\\', '/').trim('/').split('/').filter { it.isNotEmpty() }
         var current = ""
         for (part in parts) {
             current = if (current.isEmpty()) part else "$current/$part"
-            val p = safePath(current)
-            if (!disk.folderExists(p)) {
-                try {
-                    disk.mkdir(p)
-                } catch (e: SMBApiException) {
-                    // Another phone may have created it a moment ago.
-                    if (e.status != NtStatus.STATUS_OBJECT_NAME_COLLISION) throw e
-                }
-            }
+            mkdir(current)
+        }
+    }
+
+    /** Makes one folder; nothing happens when it is there. The server refuses when the folder it goes in isn't. */
+    fun mkdir(path: String) {
+        val disk = share ?: throw IOException("Not connected")
+        val p = safePath(path)
+        if (disk.folderExists(p)) return
+        try {
+            disk.mkdir(p)
+        } catch (e: SMBApiException) {
+            // Another phone may have created it a moment ago.
+            if (e.status != NtStatus.STATUS_OBJECT_NAME_COLLISION) throw e
         }
     }
 

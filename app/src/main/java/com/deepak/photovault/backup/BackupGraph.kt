@@ -24,6 +24,7 @@ class BackupGraph private constructor(context: Context) {
     val settings: BackupSettingsStore = BackupSettingsStore(app)
     private val history = BackupHistoryStore(app)
     private val index = FileBackupIndex(app)
+    private val drive = com.deepak.photovault.AndroidDrivePlatform(app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val platform: BackupPlatform = object : BackupPlatform {
@@ -46,7 +47,8 @@ class BackupGraph private constructor(context: Context) {
 
         override fun loadHistory(): List<BackupRun> = history.load()
 
-        override suspend fun backedUpKeys(): Set<String> = index.keys()
+        // Nothing counts while this phone isn't in a family: there is no folder of theirs to count in (VER-001).
+        override suspend fun backedUpKeys(): Set<String> = drive.rememberedUserId()?.let { index.keys(it) }.orEmpty()
 
         override fun backUpNow() = BackupScheduler.backUpNow(app, settings.load())
 

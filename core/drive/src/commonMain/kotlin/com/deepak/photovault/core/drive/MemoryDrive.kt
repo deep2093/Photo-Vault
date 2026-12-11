@@ -48,6 +48,15 @@ class MemoryDrive(
         }
     }
 
+    override suspend fun mkdir(path: String) = lock.withLock {
+        online()
+        val p = DrivePaths.check(path)
+        if (DrivePaths.parent(p) !in folders) throw DriveNotFound(path)
+        require(p !in files) { "A file is in the way" }
+        folders.add(p)
+        Unit
+    }
+
     override suspend fun read(path: String): ByteArray = lock.withLock {
         online()
         files[DrivePaths.check(path)]?.copyOf() ?: throw DriveNotFound(path)

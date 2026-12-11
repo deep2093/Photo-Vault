@@ -35,6 +35,9 @@ data class BackupRecord(
     val folder: String? = null,
 ) {
     val fileName: String get() = if (encrypted) originalName else drivePath.substringAfterLast('/')
+
+    /** Whose folder on the drive it is in: users/<this>/... */
+    val personId: String get() = drivePath.substringAfter('/').substringBefore('/')
 }
 
 /** A backup moved to the drive's Recently deleted (30 days), with the record it needs to come back. */
@@ -80,7 +83,12 @@ interface MediaReader {
 
 /** What this phone already knows is backed up. Android: a file in the app's private storage. */
 interface BackupIndex {
-    suspend fun keys(): Set<String>
+    /**
+     * Keys of what was saved in [userId]'s own folder. Nothing else counts as backed up for them (VER-001, 11 Dec 2026):
+     * someone who gets a new folder, because they left and came back, the family was set up again or the drive was
+     * replaced, has nothing in it yet.
+     */
+    suspend fun keys(userId: String): Set<String>
     suspend fun add(records: List<BackupRecord>)
 
     /** Forgets photos whose backup was deleted from the drive, so a copy still on the phone is backed up again. */
@@ -89,7 +97,7 @@ interface BackupIndex {
 
 class MemoryBackupIndex : BackupIndex {
     val records = mutableListOf<BackupRecord>()
-    override suspend fun keys(): Set<String> = records.map { it.key }.toSet()
+    override suspend fun keys(userId: String): Set<String> = records.filter { it.personId == userId }.map { it.key }.toSet()
     override suspend fun add(records: List<BackupRecord>) {
         this.records += records
     }
@@ -117,6 +125,7 @@ enum class FailureReason(val plain: String) {
     PRIVATE_NOT_READY("Private backup is set up, but encrypted uploading isn't switched on yet in this version, so nothing was uploaded. Your photos stay safe on the phone."),
     NO_PRIVATE_KEY("This phone doesn't have your private key. Open Settings > Backup and restore it with your 24 words."),
     BUSY("Another phone in the family is backing up. This one takes its turn in about half an hour."),
+    FOLDER_GONE("Your folder on the drive was moved or deleted while this backup ran, so it stopped. Open Family to check that you're still in the family."),
     OTHER("Something went wrong while backing up."),
 }
 

@@ -120,6 +120,21 @@ class PrivateBackupTest {
     }
 
     @Test
+    fun goingBackToNormalStillCountsPrivateBackupsWhileTheKeyIsHere() = runTest {
+        val index = MemoryBackupIndex()
+        val items = listOf(photo(1, "IMG_1.jpg", 4_000), photo(2, "IMG_2.jpg", 4_000))
+        suspend fun normal() = BackupEngine(drive, USER, PHONE, reader, index, { clock++ }, TimeZone.UTC, catalog = { BackupCatalog(drive, USER, vault) })
+            .run(items, BackupSettings(), 100_000_000_000L, BackupTrigger.MANUAL)
+        engine(index = index).run(items, BackupSettings(), 100_000_000_000L, BackupTrigger.MANUAL)
+        assertEquals(0, normal().uploaded)
+        // Deleted from the drive on their other phone: this one notices, and sends it again as a normal picture.
+        val catalog = BackupCatalog(drive, USER, vault)
+        catalog.trash(catalog.records().filter { it.originalName == "IMG_2.jpg" }, "phone-2", tick())
+        assertEquals(1, normal().uploaded)
+        assertEquals(setOf("IMG_1.jpg" to true, "IMG_2.jpg" to false), catalog.records().map { it.originalName to it.encrypted }.toSet())
+    }
+
+    @Test
     fun sameBackupIsNotRepeatedAndTrashKeepsNamesHidden() = runTest {
         val index = MemoryBackupIndex()
         val item = photo(1, "IMG_1.jpg", 40_000)

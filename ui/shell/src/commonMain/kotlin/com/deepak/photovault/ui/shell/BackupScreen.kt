@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,8 +114,10 @@ fun BackupScreen(
     var privacyOpen by remember { mutableStateOf(false) }
     var freeUpOpen by remember { mutableStateOf(false) }
     var restoreOpen by remember { mutableStateOf(false) }
-    // What is backed up changes after every run; refresh when the screen opens and when a run ends.
-    LaunchedEffect(backup.running, backup.history.size) { backup.refreshKeys() }
+    // What is backed up changes after every run, once a run has compared this phone's list with the drive (then it knows
+    // how many to send), and with the person: each has their own folder (VER-001).
+    val toSend by remember(backup) { derivedStateOf { backup.progress?.total } }
+    LaunchedEffect(backup.running, toSend, backup.history.size, drive.joined?.me?.userId) { backup.refreshKeys() }
     // Let the family see this phone's backup time, so nobody picks the same hour (24 Oct).
     LaunchedEffect(drive.joined?.me?.userId) {
         if (drive.joined != null) drive.publishSchedule(settings.schedule, kotlinx.datetime.TimeZone.currentSystemDefault().id)

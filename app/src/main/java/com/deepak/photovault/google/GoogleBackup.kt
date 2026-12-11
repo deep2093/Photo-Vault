@@ -70,7 +70,7 @@ object GoogleBackup {
 
     /** What is backed up to any Google account, by key: for "backed up" marks and Free up space. */
     suspend fun keys(context: Context): Set<String> =
-        GoogleAccounts.list(context).flatMap { index(context, it).keys() }.toSet()
+        GoogleAccounts.list(context).flatMap { index(context, it).keys(USER) }.toSet()
 
     /**
      * Everything Pixallery saved to Google, from each account's own lists, with paths made unique per account for the
@@ -527,6 +527,7 @@ object GoogleBackup {
                         }
                     },
                     vault = vault,
+                    checkList = false,
                 )
                 val result = try {
                     engine.run(todo, settings, Long.MAX_VALUE, trigger) { p ->
@@ -540,7 +541,7 @@ object GoogleBackup {
                     continue
                 }
                 uploadedTotal += result.uploaded
-                done += index(context, email).keys()
+                done += index(context, email).keys(USER)
                 todo = todo.filter { BackupSelection.key(it) !in done }
                 when (result.failure) {
                     FailureReason.DRIVE_FULL -> GoogleAccounts.setFull(context, email, true)

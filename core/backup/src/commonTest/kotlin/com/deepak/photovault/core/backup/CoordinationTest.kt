@@ -61,6 +61,7 @@ class CoordinationTest {
     @Test
     fun schedulesArePublishedPerPhone() = runTest {
         val drive = MemoryDrive()
+        listOf("users/deepak", "users/sam").forEach { drive.mkdirs(it) }
         val mine = BackupCoordinator(drive, "deepak", "s26", "Galaxy S26", { NOW })
         val sams = BackupCoordinator(drive, "sam", "pixel", "Pixel 9", { NOW })
         sams.publish(sunday2am, "Sam", "Asia/Kolkata")

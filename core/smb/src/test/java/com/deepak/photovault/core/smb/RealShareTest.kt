@@ -1,5 +1,7 @@
 package com.deepak.photovault.core.smb
 
+import com.deepak.photovault.core.backup.OwnFolder
+import com.deepak.photovault.core.drive.DriveNotFound
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -92,6 +94,26 @@ class RealShareTest {
             }
             assertArrayEquals(ByteArray(10) { 1 }, drive.read("users/u1/albums/a.jpg"))
             assertTrue(drive.renameFolder("users/u1", "deleted-people/1-u1"))
+        }
+    }
+
+    @Test
+    fun aPersonsFolderThatWasMovedAwayIsNotMadeAgain() = runBlocking {
+        // VER-001 (11 Dec 2026): their phone can still be backing up when the folder goes to Deleted people.
+        SmbDriveFileSystem(profile, root).use { drive ->
+            val mine = OwnFolder.open(drive, "u1")
+            mine.mkdirs("users/u1/albums/Camera/2026/10")
+            mine.mkdirs("users/u1/albums/Camera/2026/10") // twice is fine
+            mine.mkdirs("users/u1/albums/Camera/2026/09") // a new month in an album that is there already
+            assertTrue(drive.exists("users/u1/albums/Camera/2026/10") && drive.exists("users/u1/albums/Camera/2026/09"))
+            assertFalse(mine.gone())
+            drive.mkdirs("deleted-people")
+            assertTrue(drive.renameFolder("users/u1", "deleted-people/1-u1"))
+            assertTrue(mine.gone())
+            assertTrue(runCatching { mine.mkdirs("users/u1/albums/Camera/2026/11") }.exceptionOrNull() is DriveNotFound)
+            // What stops it when the folder goes just after it was looked for: the server makes one folder at a time.
+            assertTrue(runCatching { drive.mkdir("users/u1/albums") }.exceptionOrNull() is DriveNotFound)
+            assertFalse(drive.exists("users/u1"))
         }
     }
 

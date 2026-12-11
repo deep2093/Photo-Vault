@@ -10,12 +10,15 @@ import com.deepak.photovault.core.media.MediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlin.uuid.Uuid
 
 /**
@@ -43,6 +46,13 @@ class BackupEngine(
     private val classify: (Throwable) -> BackupFailure = { BackupFailure(FailureReason.OTHER, it.message) },
     /** Set for a Private person: everything uploaded is encrypted with their key first. */
     private val vault: PrivateVault? = null,
+    /**
+     * Whether the phone's list is compared with the drive's own lists before each backup. Not for Google yet: its folder
+     * listings can be cut short (audit CLOUD-001), and then photos that are there would look missing.
+     */
+    private val checkList: Boolean = true,
+    /** Reads the drive's lists. A new one each time, so what was read isn't kept in memory for the whole backup. */
+    private val catalog: () -> BackupCatalog = { BackupCatalog(drive, userId, vault) },
 ) {
     private val userFolder = HouseholdStore.userFolder(userId)
     private val incoming = DrivePaths.join(userFolder, INCOMING)
@@ -67,8 +77,8 @@ class BackupEngine(
         var failure: BackupFailure? = null
         val pending = mutableListOf<BackupRecord>()
         try {
-            syncIndexIfEmpty()
-            val done = index.keys()
+            matchListWithDrive()
+            val done = index.keys(userId)
             val todo = items.filter { BackupSelection.key(it) !in done }.sortedByDescending { it.takenAtMillis }
             already = items.size - todo.size
             onProgress(BackupProgress(todo.size, 0, 0, 0, 0))
@@ -140,6 +150,11 @@ class BackupEngine(
                     if (failure == null) failure = classify(problem)
                 }
             }
+        }
+        // Nothing in a folder that was moved or deleted counts any more. If it is put back, its lists are read again.
+        if (failure != null && drive is OwnFolder && drive.gone()) {
+            failure = BackupFailure(FailureReason.FOLDER_GONE)
+            withContext(NonCancellable) { runCatching { index.remove(index.keys(userId)) } }
         }
         return BackupRun(
             trigger = trigger,
@@ -390,7 +405,7 @@ class BackupEngine(
         val marker = DrivePaths.join(userFolder, NormalThumbs.FOLDER, "$CAUGHT_UP-$deviceId")
         if (drive.exists(marker)) return 0
         val byKey = items.associateBy { BackupSelection.key(it) }
-        val records = BackupCatalog(drive, userId, null).records().filter { it.key in byKey && !it.encrypted }
+        val records = catalog().records().filter { it.key in byKey && !it.encrypted }
         var made = 0
         var left = false
         val existing = HashMap<String, Set<String>>()
@@ -461,12 +476,36 @@ class BackupEngine(
         pending.clear()
     }
 
-    /** A new phone, or the app reinstalled: learn what is already on the drive before uploading anything. */
-    private suspend fun syncIndexIfEmpty() {
-        if (index.keys().isNotEmpty()) return
-        val records = BackupCatalog(drive, userId, vault).records()
-        if (records.isNotEmpty()) index.add(records)
+    /**
+     * VER-001 (11 Dec 2026): only what the drive's own lists name counts as backed up. A new phone, or the app reinstalled,
+     * learns that here. Otherwise this phone forgets whatever they don't name, so it is sent again: a photo deleted from
+     * the drive on another phone, one whose list was never saved because Android stopped the app (DATA-002), or all of
+     * them after the drive was replaced. It waits and looks again before forgetting anything, in case the folder was only
+     * away for a moment: sending everything again takes hours, and a Private person would get a second copy of it all.
+     */
+    private suspend fun matchListWithDrive() {
+        val known = index.keys(userId)
+        if (known.isEmpty()) {
+            val listed = catalog().records()
+            if (listed.isNotEmpty()) index.add(listed)
+        } else if (checkList) {
+            try {
+                var missing = notListed(known)
+                if (missing.isNotEmpty()) {
+                    delay(LOOK_AGAIN_MS)
+                    missing = notListed(missing)
+                }
+                if (missing.isNotEmpty()) index.remove(missing)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // The check never stops a backup. What couldn't be read or corrected now is tried again next time.
+            }
+        }
     }
+
+    /** The photos in [known] that no list on the drive names. None when a list can't be opened this time: it may name them. */
+    private suspend fun notListed(known: Set<String>): Set<String> = catalog().keys()?.let { known - it }.orEmpty()
 
     companion object {
         const val INCOMING = ".incoming"
@@ -486,6 +525,9 @@ class BackupEngine(
         /** Stop before the drive is completely full, so the router and other phones still work. */
         const val DRIVE_MARGIN_BYTES = 1_000_000_000L
         const val MANIFEST_BATCH = 25
+
+        /** Before photos that seem gone from the drive are forgotten. Long enough for a router to bring its disk back. */
+        const val LOOK_AGAIN_MS = 15_000L
 
         internal val json = Json {
             ignoreUnknownKeys = true
@@ -530,12 +572,25 @@ class CatalogCache {
     }
 }
 
+/**
+ * This phone's copies of the drive's list files, so each is fetched only once (VER-001: all of them are checked before
+ * every backup, one per 25 photos). They never change once written. Losing the copies is fine: they are fetched again, so
+ * neither call throws when the phone can't read or keep one.
+ */
+interface SavedLists {
+    /** The copy of [path], or null when there is none or the file on the drive, of [size] bytes, isn't what was copied. */
+    suspend fun get(path: String, size: Long): ByteArray?
+
+    suspend fun put(path: String, bytes: ByteArray)
+}
+
 /** Reads what a person has on the drive: every manifest from every one of their phones. */
 class BackupCatalog(
     private val drive: DriveFileSystem,
     userId: String,
     private val vault: PrivateVault? = null,
     private val cache: CatalogCache? = null,
+    private val saved: SavedLists? = null,
 ) {
     private val userFolder = HouseholdStore.userFolder(userId)
     private val manifests = DrivePaths.join(userFolder, BackupEngine.MANIFESTS)
@@ -547,39 +602,85 @@ class BackupCatalog(
         private set
 
     suspend fun records(): List<BackupRecord> {
-        listsFound = 0
-        listsUnreadable = 0
-        // Every phone's manifests in time order (their names start with the time), so a deletion only hides
-        // what was saved before it, and a photo backed up again afterwards shows again.
-        val files = drive.list(manifests).filter { it.isFolder }.flatMap { device ->
-            val folder = DrivePaths.join(manifests, device.name)
-            drive.list(folder).filter { !it.isFolder && (it.name.endsWith(".json") || it.name.endsWith(".pxm")) }.map { DrivePaths.join(folder, it.name) }
-        }.sortedBy { it.substringAfterLast('/') }
         val out = LinkedHashMap<String, BackupRecord>()
-        listsFound = files.size
-        cache?.manifests?.keys?.retainAll(files.toSet())
-        for (path in files) {
-            val manifest = cache?.manifests?.get(path) ?: try {
-                // A list that can't be opened yet (a Private key not ready) isn't kept, so it is tried again next time.
-                readManifest(path)?.also { cache?.manifests?.put(path, it) } ?: run { listsUnreadable++; null } ?: continue
-            } catch (_: DriveNotFound) {
-                continue
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                listsUnreadable++
-                continue // A damaged manifest never stops a backup.
-            }
+        readLists { manifest ->
             manifest.records.forEach { out[it.drivePath] = it }
             manifest.removed.forEach { out.remove(it) }
         }
         return out.values.toList()
     }
 
-    private suspend fun readManifest(path: String): Manifest? {
+    /**
+     * The key of every photo that is backed up, or null when a list couldn't be opened this time: it may name more. A
+     * picture that is on the phone twice, with two dates, is one file and one of [records], but both of its keys are here.
+     */
+    suspend fun keys(): Set<String>? {
+        val keysByFile = HashMap<String, Set<String>>()
+        val allOpened = readLists { manifest ->
+            manifest.records.forEach { keysByFile[it.drivePath] = keysByFile[it.drivePath].orEmpty() + it.key }
+            manifest.removed.forEach { keysByFile.remove(it) }
+        }
+        return if (allOpened) keysByFile.values.flatMapTo(HashSet()) { it } else null
+    }
+
+    /** Hands every list to [onList], oldest first. Returns whether all of them could be opened. */
+    private suspend fun readLists(onList: (Manifest) -> Unit): Boolean {
+        listsFound = 0
+        listsUnreadable = 0
+        var allOpened = true
+        // Every phone's manifests in time order (their names start with the time), so a deletion only hides
+        // what was saved before it, and a photo backed up again afterwards shows again.
+        val files = drive.list(manifests).filter { it.isFolder }.flatMap { device ->
+            val folder = DrivePaths.join(manifests, device.name)
+            drive.list(folder).filter { !it.isFolder && (it.name.endsWith(".json") || it.name.endsWith(".pxm")) }.map { DrivePaths.join(folder, it.name) to it.size }
+        }.sortedBy { (path, _) -> path.substringAfterLast('/') }
+        listsFound = files.size
+        cache?.manifests?.keys?.retainAll(files.map { it.first }.toSet())
+        for ((path, size) in files) {
+            val manifest = cache?.manifests?.get(path) ?: try {
+                // A list that can't be opened yet (a Private key not ready) isn't kept, so it is tried again next time.
+                readManifest(path, size)?.also { cache?.manifests?.put(path, it) } ?: run { listsUnreadable++; allOpened = false; null } ?: continue
+            } catch (_: DriveNotFound) {
+                allOpened = false
+                continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SerializationException) {
+                // Broken for good (a power cut, for example): nobody can use what it named, so it counts as an empty list
+                // and those photos go into a new one.
+                listsUnreadable++
+                continue // A damaged manifest never stops a backup.
+            } catch (_: Exception) {
+                listsUnreadable++
+                allOpened = false
+                continue
+            }
+            onList(manifest)
+        }
+        return allOpened
+    }
+
+    private suspend fun readManifest(path: String, size: Long): Manifest? {
+        // A copy on the phone that doesn't open says nothing about the drive, so the real one is read then.
+        saved?.get(path, size)?.let { copy -> runCatching { openManifest(path, copy) }.getOrNull() }?.let { return it }
         val raw = drive.read(path)
+        return openManifest(path, raw)?.also { saved?.put(path, raw) }
+    }
+
+    /**
+     * Null when this phone can't open it: it is private and the key isn't here, or a newer version of the app wrote it.
+     * Throws [SerializationException] when it is broken.
+     */
+    private fun openManifest(path: String, raw: ByteArray): Manifest? {
+        // What a power cut leaves of a file that was just written. No key opens that either.
+        if (raw.all { it == 0.toByte() }) throw SerializationException("The list is blank")
         val plain = if (path.endsWith(".pxm")) (vault?.openRecord(raw, BackupEngine.MANIFEST_PURPOSE) ?: return null) else raw
-        return BackupEngine.json.decodeFromString(Manifest.serializer(), plain.decodeToString())
+        val text = plain.decodeToString()
+        return try {
+            BackupEngine.json.decodeFromString(Manifest.serializer(), text)
+        } catch (e: SerializationException) {
+            if (BackupEngine.json.parseToJsonElement(text) is JsonObject) null else throw e
+        }
     }
 
     /**

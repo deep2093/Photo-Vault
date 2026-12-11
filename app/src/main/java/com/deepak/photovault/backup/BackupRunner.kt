@@ -18,6 +18,7 @@ import com.deepak.photovault.core.backup.BackupRun
 import com.deepak.photovault.core.backup.BackupSelection
 import com.deepak.photovault.core.backup.BackupTrigger
 import com.deepak.photovault.core.backup.FailureReason
+import com.deepak.photovault.core.backup.OwnFolder
 import com.deepak.photovault.core.backup.RestoreEngine
 import com.deepak.photovault.core.drive.DriveOffline
 import com.deepak.photovault.core.household.HouseholdStore
@@ -156,16 +157,21 @@ class BackupRunner(
                 return classify(e).let { failed(it.reason, it.detail) }
             }
             val joined = membership as? Membership.Joined ?: return failed(FailureReason.NOT_JOINED)
-            val settings = settingsStore.load()
-            val vault = if (privacy == com.deepak.photovault.core.backup.BackupPrivacy.PRIVATE) {
-                com.deepak.photovault.PrivateKeys.vault(context, joined.household.householdId, joined.me.userId) ?: return failed(FailureReason.NO_PRIVATE_KEY)
-            } else {
-                null
+            // Everything below goes through this, so their folder isn't made again if it is moved away meanwhile (VER-001).
+            val mine = try {
+                OwnFolder.open(fs, joined.me.userId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return classify(e).let { failed(it.reason, it.detail) }
             }
+            val settings = settingsStore.load()
+            val key = runCatching { com.deepak.photovault.PrivateKeys.vault(context, joined.household.householdId, joined.me.userId) }.getOrNull()
+            val vault = if (privacy == com.deepak.photovault.core.backup.BackupPrivacy.PRIVATE) key ?: return failed(FailureReason.NO_PRIVATE_KEY) else null
             val all = MediaStoreLibrary(context).loadAll()
             val items = BackupSelection.eligible(all, settings, onMobileData = onMobileData())
             val engine = BackupEngine(
-                drive = fs,
+                drive = mine,
                 userId = joined.me.userId,
                 deviceId = platform.deviceId,
                 reader = AndroidMediaReader(context),
@@ -174,10 +180,12 @@ class BackupRunner(
                 zone = TimeZone.currentSystemDefault(),
                 classify = { classify(it) },
                 vault = vault,
+                // With the private key when there is one: someone who went back to Normal can still have private lists.
+                catalog = { BackupCatalog(mine, joined.me.userId, key, saved = FileSavedLists(context, joined.me.userId)) },
             )
             // One phone in the family at a time (24 Oct): wait for another phone's backup to finish, up to a while.
             val everyone = joined.household.members.map { it.userId }
-            val turn = BackupCoordinator(fs, joined.me.userId, platform.deviceId, platform.deviceName, System::currentTimeMillis)
+            val turn = BackupCoordinator(mine, joined.me.userId, platform.deviceId, platform.deviceName, System::currentTimeMillis)
             val giveUpAt = System.currentTimeMillis() + MAX_WAIT_MS
             // The line (28 Oct): phones go in the order they asked, and each one shows its place.
             runCatching { turn.joinQueue() }
@@ -216,18 +224,18 @@ class BackupRunner(
             } finally {
                 withContext(NonCancellable) { turn.finish() }
             }
+            if (result.failure == FailureReason.FOLDER_GONE) return result
             // Private made normal (Phase 10A, 16 Nov): for someone who went back to Normal and chose "Make them
             // normal", their private backups become ordinary pictures, one checked file at a time. Never fails the
             // backup; what isn't done this time is done after a later one. Needs the private key on this phone.
             if (privacy == com.deepak.photovault.core.backup.BackupPrivacy.NORMAL && settings.convertPrivateToNormal) {
                 try {
-                    val key = com.deepak.photovault.PrivateKeys.vault(context, joined.household.householdId, joined.me.userId)
                     if (key == null) {
                         state.convertNote = "Your private key isn't on this phone, so private backups can't be made normal from here."
                     } else {
                         state.converting = 0 to 0
                         val done = com.deepak.photovault.core.backup.PrivateToNormal(
-                            fs, joined.me.userId, platform.deviceId, key, System::currentTimeMillis, TimeZone.currentSystemDefault(),
+                            mine, joined.me.userId, platform.deviceId, key, System::currentTimeMillis, TimeZone.currentSystemDefault(),
                         ) { FileSpool(context) }.run { finished, total -> state.converting = finished to total }
                         val left = done.left + done.failed
                         state.convertNote = when {
@@ -250,7 +258,7 @@ class BackupRunner(
             // The Secured folder's encrypted copy goes up after the photos (8A part 2). Never fails the backup.
             if (com.deepak.photovault.SecuredKeys.driveCopyOn(context) && com.deepak.photovault.SecuredKeys.store(context) != null) {
                 try {
-                    com.deepak.photovault.SecuredKeys.upload(context, fs, joined.me.userId)
+                    com.deepak.photovault.SecuredKeys.upload(context, mine, joined.me.userId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -259,14 +267,14 @@ class BackupRunner(
             }
             // People's encrypted copy (names and faces, 7A-3) goes up too. Never fails the backup.
             try {
-                com.deepak.photovault.faces.PeopleDriveCopy.upload(context, fs, joined.me.userId)
+                com.deepak.photovault.faces.PeopleDriveCopy.upload(context, mine, joined.me.userId)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
             }
             // Tags' encrypted copy (7C-2), only when they changed. Never fails the backup either.
             try {
-                com.deepak.photovault.TagsDriveCopy.upload(context, fs, joined.me.userId)
+                com.deepak.photovault.TagsDriveCopy.upload(context, mine, joined.me.userId)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
